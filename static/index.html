@@ -1,0 +1,2371 @@
+<!DOCTYPE html>
+<html lang="zh-Hans" data-theme="dark" data-type="software" data-motion>
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="page-type" content="software" />
+  <meta name="site-kind" content="software" />
+  <title>全标准换版差异对比工作台 · Excel / ISO / GB / ASTM</title>
+  <meta name="description" content="面向轻工产品测试工程师的 Excel Protocol 与 ISO/GB/ASTM 标准文档换版差异对比工作台。" />
+  <script src="/static/vendor/tailwind.js"></script>
+  <script src="/static/vendor/vue.global.prod.js"></script>
+  <script src="/static/vendor/marked.min.js"></script>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div id="app" v-cloak class="app-shell">
+    <a class="skip-link" href="#main-content">跳至主内容</a>
+
+    <!-- ===================== 左侧历史对比侧边栏 ===================== -->
+    <aside v-if="viewMode !== 'welcome'" class="sidebar" :class="{ 'is-collapsed': sidebarCollapsed }" :inert="hasOpenModal" aria-label="历史对比记录">
+      <div class="h-14 px-3 flex items-center justify-between border-b" style="border-color: var(--border-subtle);">
+        <button class="welcome-brand-btn min-w-0 flex-1" @click="goToWelcome" title="返回启动欢迎页" aria-label="返回启动欢迎页">
+          <div class="w-7 h-7 rounded-lg flex items-center justify-center flex-shrink-0" style="background: var(--accent); color: var(--accent-ink);">
+            <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3H5a2 2 0 0 0-2 2v4"/><path d="M9 21H5a2 2 0 0 1-2-2v-4"/><path d="M15 3h4a2 2 0 0 1 2 2v4"/><path d="M15 21h4a2 2 0 0 0 2-2v-4"/><line x1="12" y1="7" x2="12" y2="17"/><line x1="8" y1="12" x2="16" y2="12"/></svg>
+          </div>
+          <div class="min-w-0">
+            <div class="text-sm font-semibold truncate" style="color: var(--text-primary);">Standard Diff</div>
+            <div class="text-[11px] truncate mono" style="color: var(--text-muted);">Excel · ISO / GB / ASTM</div>
+          </div>
+        </button>
+      </div>
+
+      <div class="p-3 border-b" style="border-color: var(--border-subtle);">
+        <button class="btn btn--secondary w-full" @click="startNewComparison">
+          <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="12" y1="18" x2="12" y2="12"/><line x1="9" y1="15" x2="15" y2="15"/></svg>
+          <span>{{ appMode === 'doc' ? '新建标准文档对比' : '新建 Protocol 对比' }}</span>
+        </button>
+      </div>
+
+      <div class="px-4 pt-4 pb-2 flex items-center justify-between">
+        <span class="text-xs font-medium" style="color: var(--text-muted);">历史对比记录</span>
+        <span class="text-xs mono" style="color: var(--text-muted);">{{ historyList.length }}</span>
+      </div>
+
+      <div class="flex-1 overflow-y-auto scroll-contain px-2 pb-4 space-y-1">
+        <div v-if="historyList.length === 0" class="px-3 py-8 text-center text-xs" style="color: var(--text-muted);">
+          暂无历史对比记录，上传新旧两版协议或标准文档即可自动归档。
+        </div>
+
+        <div
+          v-for="item in historyList"
+          :key="item.id"
+          class="history-item"
+          :class="{ 'is-active': activeComparison && activeComparison.id === item.id }"
+          role="button"
+          tabindex="0"
+          :aria-current="activeComparison && activeComparison.id === item.id ? 'page' : null"
+          @click="loadHistoryItem(item.id)"
+          @keydown.enter.prevent="loadHistoryItem(item.id)"
+          @keydown.space.prevent="loadHistoryItem(item.id)"
+        >
+          <div class="flex items-start justify-between gap-2">
+            <div class="min-w-0 flex-1">
+              <div class="flex items-center gap-1.5">
+                <span
+                  class="px-1.5 py-0.5 rounded text-[10px] font-medium flex-shrink-0"
+                  :style="item.mode === 'doc'
+                    ? 'background: var(--diff-ren-bg); color: var(--diff-ren-text); border: 1px solid var(--diff-ren-border);'
+                    : 'background: var(--bg-raised); color: var(--text-muted); border: 1px solid var(--border-subtle);'"
+                >{{ item.mode === 'doc' ? '标准' : 'Excel' }}</span>
+                <div class="text-xs font-medium flex items-baseline min-w-0 flex-1" style="color: var(--text-primary);" :title="item.old_filename + ' → ' + item.new_filename">
+                  <span class="truncate">{{ splitNameTail(item.new_filename).head }}</span>
+                  <span v-if="splitNameTail(item.new_filename).tail" class="flex-shrink-0">{{ splitNameTail(item.new_filename).tail }}</span>
+                </div>
+              </div>
+              <div class="text-[11px] flex items-baseline min-w-0 mt-0.5" style="color: var(--text-muted);" :title="item.old_filename">
+                <span class="flex-shrink-0">基准：</span>
+                <span class="truncate">{{ splitNameTail(item.old_filename).head }}</span>
+                <span v-if="splitNameTail(item.old_filename).tail" class="flex-shrink-0">{{ splitNameTail(item.old_filename).tail }}</span>
+              </div>
+            </div>
+            <div class="history-actions">
+              <button class="icon-btn icon-btn--sm" @click.stop="exportComparison(item.id)" @keydown.enter.stop @keydown.space.stop :title="item.mode === 'doc' ? '导出差异确认表' : '导出 Excel 报告'" :aria-label="item.mode === 'doc' ? '导出差异确认表' : '导出 Excel 报告'">
+                <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+              </button>
+              <button class="icon-btn icon-btn--sm icon-btn--danger" @click.stop="requestDeleteHistory(item)" @keydown.enter.stop @keydown.space.stop title="删除记录" :aria-label="'删除历史记录：' + shortName(item.new_filename)">
+                <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>
+              </button>
+            </div>
+          </div>
+
+          <div class="mt-2 flex items-center justify-between text-[11px] mono">
+            <div class="flex items-center gap-2">
+              <span style="color: var(--diff-add-text);">+{{ (item.summary && item.summary.added) || 0 }}</span>
+              <span style="color: var(--diff-del-text);">-{{ (item.summary && item.summary.deleted) || 0 }}</span>
+              <span style="color: var(--diff-mod-text);">~{{ (item.summary && item.summary.modified) || 0 }}</span>
+              <span v-if="item.mode === 'doc' && item.summary && item.summary.renumbered" style="color: var(--diff-ren-text);">↻{{ item.summary.renumbered }}</span>
+            </div>
+            <span style="color: var(--text-muted);">{{ formatShortTime(item.created_at) }}</span>
+          </div>
+        </div>
+      </div>
+    </aside>
+
+    <!-- ===================== 右侧主工作区 ===================== -->
+    <div class="main-column" :inert="hasOpenModal">
+      <!-- 顶部毛玻璃导航栏 -->
+      <header class="topbar">
+        <div class="flex items-center gap-3 min-w-0">
+          <button
+            v-if="viewMode !== 'welcome'"
+            class="icon-btn"
+            @click="sidebarCollapsed = !sidebarCollapsed"
+            :aria-expanded="!sidebarCollapsed"
+            title="展开/收起历史侧边栏"
+            aria-label="切换侧边栏"
+          >
+            <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="9" y1="3" x2="9" y2="21"/></svg>
+          </button>
+
+          <button
+            v-else
+            class="welcome-brand-btn"
+            @click="goToWelcome"
+            aria-label="Standard Diff 首页"
+          >
+            <span class="w-7 h-7 rounded-lg flex items-center justify-center flex-shrink-0" style="background: var(--accent); color: var(--accent-ink);">
+              <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3H5a2 2 0 0 0-2 2v4"/><path d="M9 21H5a2 2 0 0 1-2-2v-4"/><path d="M15 3h4a2 2 0 0 1 2 2v4"/><path d="M15 21h4a2 2 0 0 0 2-2v-4"/><line x1="12" y1="7" x2="12" y2="17"/><line x1="8" y1="12" x2="16" y2="12"/></svg>
+            </span>
+            <span class="text-sm font-semibold" style="color: var(--text-primary);">Standard Diff</span>
+          </button>
+
+          <div class="min-w-0 flex items-center gap-3">
+            <!-- 顶层双模式滑动切换器（Sliding Pill；欢迎页在窄屏隐藏以避免顶栏拥挤，直接由首屏双入口进入） -->
+            <div class="mode-switcher" :class="{ 'hidden md:inline-flex': viewMode === 'welcome' }" role="tablist" aria-label="比对模式切换">
+              <div class="mode-pill-indicator" :style="modePillStyle"></div>
+              <button
+                ref="modeTabExcel"
+                role="tab"
+                :aria-selected="appMode === 'excel'"
+                class="mode-tab-btn"
+                :class="{ 'is-active': appMode === 'excel' }"
+                @click="switchAppMode('excel')"
+              >
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="3" y1="9" x2="21" y2="9"/><line x1="9" y1="21" x2="9" y2="9"/></svg>
+                <span>表格协议比对</span>
+              </button>
+              <button
+                ref="modeTabDoc"
+                role="tab"
+                :aria-selected="appMode === 'doc'"
+                class="mode-tab-btn"
+                :class="{ 'is-active': appMode === 'doc' }"
+                @click="switchAppMode('doc')"
+              >
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
+                <span>标准文档比对</span>
+              </button>
+            </div>
+
+            <template v-if="viewMode === 'diff' && activeComparison">
+              <span class="text-xs truncate max-w-[420px] mono hidden md:inline" style="color: var(--text-secondary);" :title="activeComparison.old_filename + ' → ' + activeComparison.new_filename">
+                {{ shortName(activeComparison.old_filename) }} → {{ shortName(activeComparison.new_filename) }}
+              </span>
+            </template>
+          </div>
+        </div>
+
+        <div class="flex items-center gap-2 flex-shrink-0">
+          <button
+            v-if="viewMode === 'welcome'"
+            class="btn btn--primary"
+            @click="enterWorkbench(appMode)"
+          >
+            <span>进入工作台</span>
+            <svg aria-hidden="true" class="m-arrow" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/></svg>
+          </button>
+
+          <button
+            v-if="viewMode === 'diff' && activeComparison && appMode === 'excel'"
+            class="btn btn--secondary"
+            @click="openReconfigModal"
+            title="调整表头行号、对齐主键或噪声过滤规则后重新比对"
+          >
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>
+            <span>主键与规则</span>
+          </button>
+
+          <button
+            v-if="viewMode === 'diff' && activeComparison && appMode === 'doc'"
+            class="btn btn--secondary"
+            @click="openDocReconfigModal"
+            title="调整 PDF 页眉页脚裁剪、目录跳过或空白过滤后重新比对"
+          >
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>
+            <span>清洗规则</span>
+          </button>
+
+          <button
+            v-if="viewMode === 'diff' && activeComparison"
+            class="btn btn--primary"
+            @click="exportComparison(activeComparison.id)"
+          >
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+            <span>{{ appMode === 'doc' ? '导出差异确认表' : '导出高亮 Excel' }}</span>
+          </button>
+
+          <button class="btn btn--secondary" :class="{ 'hidden sm:inline-flex': viewMode === 'welcome' }" @click="openApiModal" title="配置可选的 AI 变更解读接口">
+            <span class="status-dot" aria-hidden="true" :style="apiSettings.configured ? 'color: var(--diff-add-text);' : 'color: var(--text-muted);'"></span>
+            <span>API 设置</span>
+          </button>
+
+          <button class="icon-btn" @click="toggleTheme" :title="theme === 'dark' ? '切换为亮色模式' : '切换为暗黑模式'" :aria-label="theme === 'dark' ? '切换为亮色模式' : '切换为暗黑模式'">
+            <svg aria-hidden="true" v-if="theme === 'dark'" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></svg>
+            <svg aria-hidden="true" v-else width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+          </button>
+        </div>
+      </header>
+
+      <!-- ===================== 启动欢迎页（design-taste-frontend 2.5.1） ===================== -->
+      <main v-if="viewMode === 'welcome'" id="main-content" tabindex="-1" class="welcome-page">
+        <!-- Screen 1: Full-Viewport Hero + Canvas Precision Field + Live Product UI Simulator -->
+        <section class="welcome-hero" data-enter aria-labelledby="welcome-hero-title">
+          <canvas ref="welcomeCanvas" class="welcome-hero-canvas" aria-hidden="true"></canvas>
+          <div class="welcome-hero-vignette" aria-hidden="true"></div>
+
+          <div class="welcome-wrap">
+            <div class="welcome-hero-grid">
+              <!-- 左侧：标题遮罩渐入 + 纯粹说明 + 一条硬事实 + 双入口 CTA -->
+              <div>
+                <div class="hero-kicker hero-fade hero-fade--1">
+                  <span class="hero-kicker-dot" aria-hidden="true"></span>
+                  <span>轻工检测标准换版对比工作台</span>
+                </div>
+
+                <h1 id="welcome-hero-title" class="hero-title">
+                  <span class="hero-line"><span class="hero-line-inner">标准换版差异，</span></span>
+                  <span class="hero-line hero-line--2"><span class="hero-line-inner">逐行逐条零漏检。</span></span>
+                </h1>
+
+                <p class="hero-lead hero-fade hero-fade--2">
+                  专为轻工产品测试工程师打造的本地比对工具。自动展开 Excel 合并单元格，识别 ISO / GB / ASTM 条款顺延与数值加严，一键导出带审阅备注的三色确认表。
+                </p>
+
+                <div class="hero-fact-strip hero-fade hero-fade--3 mono">
+                  <span class="hero-fact-chip">支持 .xlsx · .xlsm · .pdf · .docx</span>
+                  <span class="hero-fact-chip">本地 127.0.0.1:8001 离线运行，原文件不出本机</span>
+                </div>
+
+                <div class="hero-actions hero-fade hero-fade--4">
+                  <button class="btn btn--primary btn--hero" @click="enterWorkbench('excel')">
+                    <span>对比表格协议 (Excel)</span>
+                    <svg aria-hidden="true" class="m-arrow" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/></svg>
+                  </button>
+                  <button class="btn btn--secondary btn--hero" @click="enterWorkbench('doc')">
+                    <span>对比标准文档 (ISO / GB)</span>
+                    <svg aria-hidden="true" class="m-arrow" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/></svg>
+                  </button>
+                </div>
+              </div>
+
+              <!-- 右侧：真实产品界面 Live Diff 模拟器（app-frame，3.6s 动态循环 + 悬停重播 + 暂停键） -->
+              <div
+                class="welcome-showcase"
+                :class="{ 'is-scanning': welcomeSimStep === 0, 'is-paused': welcomeHeroPaused }"
+                @mouseenter="restartWelcomeSim"
+                @focusin="restartWelcomeSim"
+              >
+                <div class="showcase-chrome">
+                  <div class="flex items-center gap-2.5 min-w-0">
+                    <div class="showcase-dots" aria-hidden="true"><span></span><span></span><span></span></div>
+                    <span class="text-xs mono truncate" style="color: var(--text-muted);">
+                      {{ welcomeSimMode === 'excel' ? 'Walmart_Bicycle_v2025 → v2026.xlsm' : 'ISO_4210-5_2014 → 2023.pdf' }}
+                    </span>
+                  </div>
+
+                  <div class="segmented-control" role="tablist" aria-label="演示模式切换">
+                    <button
+                      role="tab"
+                      :aria-selected="welcomeSimMode === 'excel'"
+                      class="segmented-btn"
+                      :class="{ 'is-active': welcomeSimMode === 'excel' }"
+                      @click="setWelcomeSimMode('excel')"
+                    >Excel 协议</button>
+                    <button
+                      role="tab"
+                      :aria-selected="welcomeSimMode === 'doc'"
+                      class="segmented-btn"
+                      :class="{ 'is-active': welcomeSimMode === 'doc' }"
+                      @click="setWelcomeSimMode('doc')"
+                    >ISO 标准</button>
+                  </div>
+                </div>
+
+                <div class="showcase-body">
+                  <!-- 迷你实时 KPI -->
+                  <div class="showcase-kpi-mini">
+                    <div class="showcase-kpi-cell">
+                      <div class="text-[10px]" style="color: var(--text-muted);">变更总计</div>
+                      <div class="text-base font-semibold mono mt-0.5" style="color: var(--text-primary);">5</div>
+                    </div>
+                    <div class="showcase-kpi-cell">
+                      <div class="text-[10px]" style="color: var(--diff-add-text);">新增</div>
+                      <div class="text-base font-semibold mono mt-0.5" style="color: var(--diff-add-text);">1</div>
+                    </div>
+                    <div class="showcase-kpi-cell">
+                      <div class="text-[10px]" style="color: var(--diff-mod-text);">修改</div>
+                      <div class="text-base font-semibold mono mt-0.5" style="color: var(--diff-mod-text);">{{ welcomeSimMode === 'excel' ? 3 : 2 }}</div>
+                    </div>
+                    <div class="showcase-kpi-cell">
+                      <div class="text-[10px]" :style="welcomeSimMode === 'doc' ? 'color: var(--diff-ren-text);' : 'color: var(--diff-del-text);'">
+                        {{ welcomeSimMode === 'doc' ? '改号/顺延' : '删除' }}
+                      </div>
+                      <div class="text-base font-semibold mono mt-0.5" :style="welcomeSimMode === 'doc' ? 'color: var(--diff-ren-text);' : 'color: var(--diff-del-text);'">
+                        {{ welcomeSimMode === 'doc' ? 2 : 1 }}
+                      </div>
+                    </div>
+                  </div>
+
+                  <!-- 实时差异条目容器（扫描光束仅作用于差异行区，不干扰 KPI 卡片） -->
+                  <div class="showcase-rows-wrap">
+                    <div class="showcase-scan-beam" aria-hidden="true"></div>
+
+                    <!-- 实时差异条目（Excel 协议演示） -->
+                    <template v-if="welcomeSimMode === 'excel'">
+                      <div class="showcase-row showcase-row--mod" :class="{ 'is-focused': welcomeSimStep >= 1 }">
+                        <div class="flex items-start justify-between gap-2">
+                          <div class="flex flex-wrap items-center gap-2 min-w-0 flex-1">
+                            <span class="status-pill status-pill--modified"><span class="status-dot" aria-hidden="true"></span>修改</span>
+                            <span class="coord-keycap">R12 → R14</span>
+                            <span class="text-xs font-medium" style="color: var(--text-primary);">Drop Test · 跌落高度加严</span>
+                          </div>
+                          <span
+                            class="tag-btn flex-shrink-0"
+                            :class="{ 'is-starred': welcomeSimStep === 2 }"
+                            style="width:26px;height:26px;pointer-events:none;"
+                            aria-hidden="true"
+                          >
+                            <svg width="14" height="14" viewBox="0 0 24 24" :fill="welcomeSimStep === 2 ? 'currentColor' : 'none'" stroke="currentColor" stroke-width="1.7"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>
+                          </span>
+                        </div>
+                        <div class="mt-2 text-xs leading-relaxed" style="color: var(--text-secondary);">
+                          <span class="inline-block px-1.5 py-0.5 rounded mr-1.5 text-[11px]" style="background: var(--bg-raised); border: 1px solid var(--border-subtle);">Requirement</span>
+                          <span>Drop from </span>
+                          <span class="tok-del">1.0m</span><span class="tok-ins">1.2m</span>
+                          <span> onto </span>
+                          <span class="tok-del">steel</span><span class="tok-ins">concrete</span>
+                          <span> surface</span>
+                        </div>
+                      </div>
+
+                      <div class="showcase-row showcase-row--add">
+                        <div class="flex items-start justify-between gap-2">
+                          <div class="flex flex-wrap items-center gap-2 min-w-0 flex-1">
+                            <span class="status-pill status-pill--added"><span class="status-dot" aria-hidden="true"></span>新增</span>
+                            <span class="coord-keycap">R- → R13</span>
+                            <span class="text-xs font-medium" style="color: var(--text-primary);">Mechanical Hazards · Chain Guard Clearance</span>
+                          </div>
+                          <span class="text-[11px] mono flex-shrink-0" style="color: var(--diff-add-text);">展开合并大类</span>
+                        </div>
+                        <div class="mt-1.5 text-xs truncate" style="color: var(--diff-add-text);">
+                          Requirement: Gap shall not exceed 5 mm under 50 N probe force · Sample Size: 3 pcs
+                        </div>
+                      </div>
+                    </template>
+
+                    <!-- 实时差异条目（ISO 标准演示） -->
+                    <template v-else>
+                      <div class="showcase-row showcase-row--mod" :class="{ 'is-focused': welcomeSimStep >= 1 }">
+                        <div class="flex items-start justify-between gap-2">
+                          <div class="flex flex-wrap items-center gap-2 min-w-0 flex-1">
+                            <span class="status-pill status-pill--modified"><span class="status-dot" aria-hidden="true"></span>修改</span>
+                            <span class="coord-keycap">4.2 → 4.2</span>
+                            <span class="text-xs font-medium" style="color: var(--text-primary);">Handlebar Static Load</span>
+                          </div>
+                          <span
+                            class="tag-btn flex-shrink-0"
+                            :class="{ 'is-starred': welcomeSimStep === 2 }"
+                            style="width:26px;height:26px;pointer-events:none;"
+                            aria-hidden="true"
+                          >
+                            <svg width="14" height="14" viewBox="0 0 24 24" :fill="welcomeSimStep === 2 ? 'currentColor' : 'none'" stroke="currentColor" stroke-width="1.7"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>
+                          </span>
+                        </div>
+                        <div class="mt-2 text-xs leading-relaxed" style="color: var(--text-secondary);">
+                          Apply downward force of <span class="tok-del">1000</span><span class="tok-ins">1200</span> N for 1 min. Permanent set ≤ 10 mm.
+                        </div>
+                      </div>
+
+                      <div class="showcase-row showcase-row--ren">
+                        <div class="flex items-start justify-between gap-2">
+                          <div class="flex flex-wrap items-center gap-2 min-w-0 flex-1">
+                            <span class="status-pill status-pill--renumbered"><span class="status-dot" aria-hidden="true"></span>改号/顺延</span>
+                            <span class="coord-keycap">4.3 → 4.4</span>
+                            <span class="text-xs font-medium" style="color: var(--text-primary);">Stem Fatigue Test</span>
+                          </div>
+                          <span class="text-[11px] mono flex-shrink-0" style="color: var(--diff-ren-text);">相似度 100%</span>
+                        </div>
+                        <div class="mt-1.5 text-xs truncate" style="color: var(--text-secondary);">
+                          正文未发生实质变化，仅因前序插入 4.3 条款导致编号顺延。
+                        </div>
+                      </div>
+                    </template>
+                  </div>
+
+                  <!-- 底部阶段指示 + 32px 暂停/继续圆钮 -->
+                  <div class="showcase-phase-bar">
+                    <div class="showcase-step-pills" aria-hidden="true">
+                      <span class="showcase-step-pill" :class="{ 'is-active': welcomeSimStep === 0 }">01 防错位扫描</span>
+                      <span class="showcase-step-pill" :class="{ 'is-active': welcomeSimStep === 1 }">02 词级精校</span>
+                      <span class="showcase-step-pill" :class="{ 'is-active': welcomeSimStep === 2 }">03 审阅导出就绪</span>
+                    </div>
+                    <button
+                      type="button"
+                      class="motion-pause-btn"
+                      @click="toggleWelcomeHeroPause"
+                      :aria-pressed="welcomeHeroPaused"
+                      :title="welcomeHeroPaused ? '继续首屏动画' : '暂停首屏动画'"
+                      :aria-label="welcomeHeroPaused ? '继续首屏动画' : '暂停首屏动画'"
+                    >
+                      <svg v-if="welcomeHeroPaused" aria-hidden="true" class="icon-play-nudge" width="13" height="13" viewBox="0 0 24 24" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"/></svg>
+                      <svg v-else aria-hidden="true" width="13" height="13" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/></svg>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Screen 2: Dealt Moment #1 — Scroll-Scrubbed Sticky 3-Stage Engine Walkthrough -->
+        <section ref="chaptersSection" class="welcome-chapters-section" data-moment="pinned-chapters" aria-labelledby="welcome-chapters-title">
+          <div class="welcome-chapters-sticky">
+            <div class="welcome-wrap">
+              <div class="chapters-grid">
+                <div>
+                  <div class="text-xs font-medium mono" style="color: var(--accent);">CORE ALIGNMENT ENGINE</div>
+                  <h2 id="welcome-chapters-title" class="text-2xl md:text-3xl font-semibold tracking-tight mt-2" style="color: var(--text-primary);">
+                    三层防错位机制，告别人工逐行核对
+                  </h2>
+                  <p class="text-sm mt-2.5 leading-relaxed" style="color: var(--text-secondary);">
+                    向下滚动或点击步骤，实时查看工作台如何处理沃尔玛多 Sheet 协议与 ISO 标准改号难题。
+                  </p>
+
+                  <div class="chapter-list" role="tablist" aria-label="核心防错位步骤">
+                    <button
+                      v-for="(ch, ci) in welcomeChapters"
+                      :key="ch.id"
+                      role="tab"
+                      :aria-selected="welcomeChapterIdx === ci"
+                      class="chapter-btn"
+                      :class="{ 'is-active': welcomeChapterIdx === ci }"
+                      @click="selectWelcomeChapter(ci)"
+                    >
+                      <div class="chapter-rail" aria-hidden="true">
+                        <div class="chapter-rail-fill" :style="{ transform: 'scaleY(' + chapterFillScale(ci) + ')' }"></div>
+                      </div>
+                      <div class="flex items-center justify-between gap-2">
+                        <span class="text-sm font-semibold" style="color: var(--text-primary);">{{ ch.title }}</span>
+                        <span class="text-[11px] mono" :style="welcomeChapterIdx === ci ? 'color: var(--accent);' : 'color: var(--text-muted);'">0{{ ci + 1 }}</span>
+                      </div>
+                      <p class="text-xs mt-1.5 leading-relaxed" style="color: var(--text-secondary);">{{ ch.desc }}</p>
+                    </button>
+                  </div>
+                </div>
+
+                <!-- 右侧吸顶动态演示面板 -->
+                <div class="chapter-stage" role="tabpanel">
+                  <div class="chapter-stage-head">
+                    <div class="flex items-center gap-2">
+                      <span class="status-dot" aria-hidden="true" style="color: var(--accent);"></span>
+                      <span class="text-xs font-semibold" style="color: var(--text-primary);">{{ welcomeChapters[welcomeChapterIdx].stageLabel }}</span>
+                    </div>
+                    <span class="text-[11px] mono" style="color: var(--text-muted);">STEP 0{{ welcomeChapterIdx + 1 }} / 03</span>
+                  </div>
+
+                  <div class="chapter-stage-body">
+                    <!-- Chapter 0: 合并单元格展开 + 隐藏列与页眉噪声清洗 -->
+                    <div v-if="welcomeChapterIdx === 0" key="ch-0" class="chapter-panel-enter space-y-4">
+                      <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div class="rounded-xl p-3.5 border space-y-2" style="border-color: var(--border-subtle); background: var(--bg-surface);">
+                          <div class="text-[11px] font-medium mono" style="color: var(--text-muted);">RAW EXCEL · 合并单元格与隐藏列</div>
+                          <div class="grid grid-cols-3 gap-1.5 text-[11px] mono">
+                            <div class="row-span-2 rounded-md p-2 flex items-center justify-center text-center border" style="background: var(--accent-soft); border-color: var(--accent-border); color: var(--accent);">Mechanical</div>
+                            <div class="rounded-md p-2 border" style="background: var(--bg-raised); border-color: var(--border-subtle); color: var(--text-primary);">Sharp Edge</div>
+                            <div class="rounded-md p-2 border opacity-45 line-through" style="background: var(--diff-del-bg); border-color: var(--diff-del-border); color: var(--diff-del-text);">[隐藏列]</div>
+                            <div class="rounded-md p-2 border" style="background: var(--bg-raised); border-color: var(--border-subtle); color: var(--text-primary);">Drop Test</div>
+                            <div class="rounded-md p-2 border opacity-45 line-through" style="background: var(--diff-del-bg); border-color: var(--diff-del-border); color: var(--diff-del-text);">[隐藏列]</div>
+                          </div>
+                        </div>
+                        <div class="rounded-xl p-3.5 border space-y-2" style="border-color: var(--diff-add-border); background: var(--bg-surface);">
+                          <div class="text-[11px] font-medium mono" style="color: var(--diff-add-text);">UNMERGED · 大类填充完毕</div>
+                          <div class="space-y-1.5 text-[11px] mono">
+                            <div class="flex items-center justify-between rounded-md px-2.5 py-2 border" style="background: var(--bg-raised); border-color: var(--border-subtle);">
+                              <span style="color: var(--accent);">Mechanical</span>
+                              <span style="color: var(--text-primary);">Sharp Edge</span>
+                            </div>
+                            <div class="flex items-center justify-between rounded-md px-2.5 py-2 border" style="background: var(--bg-raised); border-color: var(--border-subtle);">
+                              <span style="color: var(--accent);">Mechanical</span>
+                              <span style="color: var(--text-primary);">Drop Test</span>
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                      <div class="rounded-xl px-4 py-3 border flex flex-wrap items-center justify-between gap-2 text-xs" style="border-color: var(--border-subtle); background: var(--bg-surface);">
+                        <span style="color: var(--text-secondary);">PDF 标准同步自动裁剪上下 8% 页眉页脚水印，并隔离目录页码变动。</span>
+                        <span class="coord-keycap">已跳过目录 P.1</span>
+                      </div>
+                    </div>
+
+                    <!-- Chapter 1: 四阶段抗插行与条款顺延对齐 -->
+                    <div v-else-if="welcomeChapterIdx === 1" key="ch-1" class="chapter-panel-enter space-y-4">
+                      <div class="flex flex-wrap items-center gap-2 text-[11px] mono">
+                        <span class="coord-keycap">STAGE 1 · 主键精确配对</span>
+                        <span class="coord-keycap" style="color: var(--diff-ren-text); border-color: var(--diff-ren-border); background: var(--diff-ren-bg);">STAGE 2 · 顺延相似度 100%</span>
+                        <span class="coord-keycap">STAGE 3 · 词级精校</span>
+                      </div>
+                      <div class="grid grid-cols-11 items-center gap-2 text-xs mono">
+                        <div class="col-span-5 space-y-2">
+                          <div class="text-[11px]" style="color: var(--text-muted);">旧版 Baseline</div>
+                          <div class="rounded-lg px-3 py-2 border flex justify-between" style="border-color: var(--border-subtle); background: var(--bg-surface);">
+                            <span>R5 · 4.2</span><span style="color: var(--text-secondary);">Handlebar</span>
+                          </div>
+                          <div class="rounded-lg px-3 py-2 border flex justify-between" style="border-color: var(--diff-ren-border); background: var(--diff-ren-bg); color: var(--diff-ren-text);">
+                            <span>R6 · 4.3</span><span>Stem Fatigue</span>
+                          </div>
+                          <div class="rounded-lg px-3 py-2 border flex justify-between" style="border-color: var(--border-subtle); background: var(--bg-surface);">
+                            <span>R7 · 4.4</span><span style="color: var(--text-secondary);">Brake Lever</span>
+                          </div>
+                        </div>
+
+                        <div class="col-span-1 flex justify-center pt-5" aria-hidden="true">
+                          <svg width="36" height="122" viewBox="0 0 36 122" fill="none">
+                            <path d="M2 18 C18 18, 18 18, 34 18" stroke="var(--border-strong)" stroke-width="1.5"/>
+                            <path d="M2 60 C18 60, 18 102, 34 102" stroke="var(--diff-ren-text)" stroke-width="2" class="bridge-line bridge-line--active"/>
+                            <path d="M2 102 C18 102, 18 114, 34 114" stroke="var(--border-strong)" stroke-width="1.5" opacity="0.5"/>
+                          </svg>
+                        </div>
+
+                        <div class="col-span-5 space-y-2">
+                          <div class="text-[11px]" style="color: var(--text-muted);">新版 Target（中间插行）</div>
+                          <div class="rounded-lg px-3 py-2 border flex justify-between" style="border-color: var(--border-subtle); background: var(--bg-surface);">
+                            <span>R5 · 4.2</span><span style="color: var(--text-secondary);">Handlebar</span>
+                          </div>
+                          <div class="rounded-lg px-3 py-2 border flex justify-between" style="border-color: var(--diff-add-border); background: var(--diff-add-bg); color: var(--diff-add-text);">
+                            <span>R6 · 4.3</span><span>+ 新增条款</span>
+                          </div>
+                          <div class="rounded-lg px-3 py-2 border flex justify-between" style="border-color: var(--diff-ren-border); background: var(--diff-ren-bg); color: var(--diff-ren-text);">
+                            <span>R7 · 4.4</span><span>Stem Fatigue</span>
+                          </div>
+                        </div>
+                      </div>
+                      <div class="text-xs rounded-xl px-4 py-2.5 border" style="border-color: var(--diff-ren-border); background: var(--diff-ren-bg); color: var(--diff-ren-text);">
+                        精准锁定中间插入项，原 4.3 自动配对至新版 4.4，杜绝级联误报为「整段删 + 整段增」。
+                      </div>
+                    </div>
+
+                    <!-- Chapter 2: 中英文词级高亮与三色确认表导出 -->
+                    <div v-else key="ch-2" class="chapter-panel-enter space-y-3.5">
+                      <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div class="rounded-xl p-3.5 border space-y-1.5" style="border-color: var(--border-subtle); background: var(--bg-surface);">
+                          <div class="text-[11px] font-medium" style="color: var(--diff-del-text);">旧版原文</div>
+                          <div class="text-xs leading-relaxed" style="color: var(--text-primary);">
+                            制动力矩测试施加 <span class="tok-del">1000</span> N，在 <span class="tok-del">steel</span> 表面进行 <span class="tok-del">1.0m</span> 跌落，样品 <span class="tok-del">2 pcs</span>。
+                          </div>
+                        </div>
+                        <div class="rounded-xl p-3.5 border space-y-1.5" style="border-color: var(--border-subtle); background: var(--bg-surface);">
+                          <div class="text-[11px] font-medium" style="color: var(--diff-add-text);">新版原文</div>
+                          <div class="text-xs leading-relaxed" style="color: var(--text-primary);">
+                            制动力矩测试施加 <span class="tok-ins">1200</span> N，在 <span class="tok-ins">concrete</span> 表面进行 <span class="tok-ins">1.2m</span> 跌落，样品 <span class="tok-ins">3 pcs</span>。
+                          </div>
+                        </div>
+                      </div>
+                      <div class="rounded-xl p-3.5 border flex flex-wrap items-center justify-between gap-3" style="border-color: var(--border-subtle); background: var(--bg-surface);">
+                        <div class="flex flex-wrap items-center gap-2 text-xs">
+                          <span class="status-pill status-pill--added">新增 · #D5F5E3</span>
+                          <span class="status-pill status-pill--deleted">删除 · #FADBD8</span>
+                          <span class="status-pill status-pill--modified">修改 · #FCF3CF</span>
+                        </div>
+                        <span class="text-xs mono" style="color: var(--text-muted);">导出带备注 & AI 研判确认表</span>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Screen 3: Dealt Moment #2 — Pulsing Pipeline Diagram + Open-Ground Proof Counters -->
+        <section ref="archSection" class="welcome-arch-section" aria-labelledby="welcome-arch-title">
+          <div class="welcome-wrap">
+            <div class="flex flex-wrap items-end justify-between gap-4">
+              <div>
+                <div class="text-xs font-medium mono" style="color: var(--accent);">LOCAL DUAL-MODE ARCHITECTURE</div>
+                <h2 id="welcome-arch-title" class="text-2xl md:text-3xl font-semibold tracking-tight mt-2" style="color: var(--text-primary);">
+                  双模并行引擎，数据全程本地闭环
+                </h2>
+              </div>
+              <p class="text-sm max-w-md" style="color: var(--text-secondary);">
+                表格协议与标准文档共享同一套本地 SQLite 归档库、审阅标记与导出管线，不依赖外网即可完成全部核心比对。
+              </p>
+            </div>
+
+            <!-- 脉冲彗星数据流架构图（3.2s 循环，悬停重启，32px 暂停键） -->
+            <div
+              class="welcome-diagram-card"
+              :class="{ 'is-paused': welcomeDiagramPaused }"
+              @mouseenter="restartDiagramPulse"
+              @focusin="restartDiagramPulse"
+            >
+              <div class="diagram-grid-bg" aria-hidden="true"></div>
+
+              <svg
+                :key="welcomeDiagramKey"
+                class="diagram-svg"
+                viewBox="0 0 1120 310"
+                role="img"
+                aria-label="双模本地比对数据流图：Excel 协议与 ISO/GB 标准文档输入至本地 8001 双模引擎，并行输出交互式词级视图、三色差异确认表与可选 AI 研判"
+              >
+                <defs>
+                  <linearGradient id="dgCometBlue" x1="0%" y1="0%" x2="100%" y2="0%">
+                    <stop offset="0%" stop-color="#3b82f6" stop-opacity="0" />
+                    <stop offset="70%" stop-color="#3b82f6" stop-opacity="0.95" />
+                    <stop offset="100%" stop-color="#38bdf8" stop-opacity="1" />
+                  </linearGradient>
+                  <linearGradient id="dgCometGreen" x1="0%" y1="0%" x2="100%" y2="0%">
+                    <stop offset="0%" stop-color="#22c55e" stop-opacity="0" />
+                    <stop offset="75%" stop-color="#22c55e" stop-opacity="0.9" />
+                    <stop offset="100%" stop-color="#4ade80" stop-opacity="1" />
+                  </linearGradient>
+                  <linearGradient id="dgCometAmber" x1="0%" y1="0%" x2="100%" y2="0%">
+                    <stop offset="0%" stop-color="#f59e0b" stop-opacity="0" />
+                    <stop offset="75%" stop-color="#f59e0b" stop-opacity="0.9" />
+                    <stop offset="100%" stop-color="#fbbf24" stop-opacity="1" />
+                  </linearGradient>
+                </defs>
+
+                <!-- 静态连接轨 -->
+                <path class="dg-track" d="M 272 95 H 352 Q 372 95 372 115 V 126 Q 372 146 392 146 H 430" />
+                <path class="dg-track" d="M 272 215 H 352 Q 372 215 372 195 V 184 Q 372 164 392 164 H 430" />
+                <path class="dg-track" d="M 690 132 H 742 Q 762 132 762 112 V 82 Q 762 62 782 62 H 832" />
+                <path class="dg-track" d="M 690 155 H 832" />
+                <path class="dg-track" d="M 690 178 H 742 Q 762 178 762 198 V 228 Q 762 248 782 248 H 832" />
+
+                <!-- 动态彗星光束 -->
+                <path class="dg-pulse dg-pulse--1" stroke="url(#dgCometBlue)" d="M 272 95 H 352 Q 372 95 372 115 V 126 Q 372 146 392 146 H 430" />
+                <path class="dg-pulse dg-pulse--2" stroke="url(#dgCometBlue)" d="M 272 215 H 352 Q 372 215 372 195 V 184 Q 372 164 392 164 H 430" />
+                <path class="dg-pulse dg-pulse--3" stroke="url(#dgCometBlue)" d="M 690 132 H 742 Q 762 132 762 112 V 82 Q 762 62 782 62 H 832" />
+                <path class="dg-pulse dg-pulse--4" stroke="url(#dgCometGreen)" d="M 690 155 H 832" />
+                <path class="dg-pulse dg-pulse--5" stroke="url(#dgCometAmber)" d="M 690 178 H 742 Q 762 178 762 198 V 228 Q 762 248 782 248 H 832" />
+
+                <!-- 左侧输入节点 -->
+                <g transform="translate(24, 58)">
+                  <rect class="dg-node-rect" width="248" height="74" rx="12" />
+                  <circle cx="24" cy="37" r="5" fill="#22c55e" />
+                  <text class="dg-label-main" x="42" y="33">Protocol 表格协议</text>
+                  <text class="dg-label-sub" x="42" y="53">.xlsx / .xlsm · openpyxl</text>
+                </g>
+
+                <g transform="translate(24, 178)">
+                  <rect class="dg-node-rect" width="248" height="74" rx="12" />
+                  <circle cx="24" cy="37" r="5" fill="#38bdf8" />
+                  <text class="dg-label-main" x="42" y="33">ISO / GB / ASTM 文档</text>
+                  <text class="dg-label-sub" x="42" y="53">.pdf / .docx · PyMuPDF</text>
+                </g>
+
+                <!-- 中央比对内核节点 -->
+                <g transform="translate(430, 96)">
+                  <rect class="dg-core-rect" width="260" height="118" rx="14" />
+                  <rect x="18" y="18" width="84" height="22" rx="6" fill="var(--accent-soft)" stroke="var(--accent-border)" />
+                  <text x="30" y="33" fill="var(--accent)" font-size="11" font-family="var(--font-mono)" font-weight="600">PORT 8001</text>
+                  <text class="dg-label-main" x="18" y="66">本地双模防错位内核</text>
+                  <text class="dg-label-sub" x="18" y="88">Unmerge · 4-Stage · Clause</text>
+                  <text class="dg-label-sub" x="18" y="104">SQLite 离线归档</text>
+                </g>
+
+                <!-- 右侧 3 条并行输出车道 -->
+                <g transform="translate(832, 28)">
+                  <rect class="dg-node-rect" width="264" height="68" rx="12" />
+                  <circle cx="22" cy="34" r="5" fill="#3b82f6" />
+                  <text class="dg-label-main" x="38" y="31">交互式双栏词级视图</text>
+                  <text class="dg-label-sub" x="38" y="49">KPI 筛选 · 目录树 · 审阅标星</text>
+                </g>
+
+                <g transform="translate(832, 121)">
+                  <rect class="dg-node-rect" width="264" height="68" rx="12" />
+                  <circle cx="22" cy="34" r="5" fill="#22c55e" />
+                  <text class="dg-label-main" x="38" y="31">三色高亮确认表导出</text>
+                  <text class="dg-label-sub" x="38" y="49">红绿黄填充 · 含备注交付件</text>
+                </g>
+
+                <g transform="translate(832, 214)">
+                  <rect class="dg-node-rect" width="264" height="68" rx="12" />
+                  <circle cx="22" cy="34" r="5" fill="#f59e0b" />
+                  <text class="dg-label-main" x="38" y="31">可选流式 AI 换版研判</text>
+                  <text class="dg-label-sub" x="38" y="49">单条按需发送 · 兼容 OpenAI</text>
+                </g>
+              </svg>
+
+              <div class="flex justify-end mt-2 relative z-10">
+                <button
+                  type="button"
+                  class="motion-pause-btn"
+                  @click="welcomeDiagramPaused = !welcomeDiagramPaused"
+                  :aria-pressed="welcomeDiagramPaused"
+                  :title="welcomeDiagramPaused ? '继续数据流脉冲' : '暂停数据流脉冲'"
+                  :aria-label="welcomeDiagramPaused ? '继续数据流脉冲' : '暂停数据流脉冲'"
+                >
+                  <svg v-if="welcomeDiagramPaused" aria-hidden="true" class="icon-play-nudge" width="13" height="13" viewBox="0 0 24 24" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"/></svg>
+                  <svg v-else aria-hidden="true" width="13" height="13" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/></svg>
+                </button>
+              </div>
+            </div>
+
+            <!-- 开放式地面滚动数据指标（不套卡片，符合 design-taste-frontend） -->
+            <div class="proof-metrics-row" aria-label="核心技术指标">
+              <div>
+                <div class="proof-metric-val">{{ welcomeProofCounts.stages }} 阶段</div>
+                <div class="proof-metric-label">Excel 表格防错位对齐算法</div>
+              </div>
+              <div>
+                <div class="proof-metric-val">{{ welcomeProofCounts.clauseStages }} 阶段</div>
+                <div class="proof-metric-label">标准条款抗顺延改号识别</div>
+              </div>
+              <div>
+                <div class="proof-metric-val">{{ welcomeProofCounts.offline }}%</div>
+                <div class="proof-metric-label">纯本地离线运行，零数据外发</div>
+              </div>
+              <div>
+                <div class="proof-metric-val">{{ welcomeProofCounts.macroRisk }} 风险</div>
+                <div class="proof-metric-label">只读公式缓存值，忽略 .xlsm 宏</div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Screen 4: Dual-Mode Launch Deck + Recent History Quick-Resume + Footer -->
+        <section class="welcome-launch-section" aria-labelledby="welcome-launch-title">
+          <div class="welcome-wrap">
+            <div>
+              <div class="text-xs font-medium mono" style="color: var(--accent);">LAUNCH WORKBENCH</div>
+              <h2 id="welcome-launch-title" class="text-2xl md:text-3xl font-semibold tracking-tight mt-2" style="color: var(--text-primary);">
+                选择比对模式，立即开始
+              </h2>
+              <p class="text-sm mt-2 max-w-2xl" style="color: var(--text-secondary);">
+                所有历史比对结果与工程师备注均自动归档至本地 SQLite 数据库，随时可重新打开或再次导出。
+              </p>
+
+              <div class="launch-cards-grid">
+              <button type="button" class="launch-mode-card" @click="enterWorkbench('excel')">
+                <div>
+                  <div class="flex items-center justify-between gap-3">
+                    <span class="status-pill status-pill--added">MODE A · EXCEL PROTOCOL</span>
+                    <span class="text-xs mono" style="color: var(--text-muted);">.xlsx / .xlsm</span>
+                  </div>
+                  <h3 class="text-xl font-semibold mt-4" style="color: var(--text-primary);">表格协议比对</h3>
+                  <p class="text-sm mt-2 leading-relaxed" style="color: var(--text-secondary);">
+                    适用于沃尔玛等多工作表测试协议换版。自动展开合并大类、忽略隐藏辅助行列，支持手动指定 Sheet 映射与主键列。
+                  </p>
+                </div>
+                <div class="mt-6 pt-4 border-t flex items-center justify-between text-sm font-medium" style="border-color: var(--border-subtle); color: var(--accent);">
+                  <span>进入表格协议工作台</span>
+                  <svg aria-hidden="true" class="m-arrow" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/></svg>
+                </div>
+              </button>
+
+              <button type="button" class="launch-mode-card" @click="enterWorkbench('doc')">
+                <div>
+                  <div class="flex items-center justify-between gap-3">
+                    <span class="status-pill status-pill--renumbered">MODE B · STANDARD DOC</span>
+                    <span class="text-xs mono" style="color: var(--text-muted);">.pdf / .docx</span>
+                  </div>
+                  <h3 class="text-xl font-semibold mt-4" style="color: var(--text-primary);">标准文档比对</h3>
+                  <p class="text-sm mt-2 leading-relaxed" style="color: var(--text-secondary);">
+                    适用于 ISO / GB / ASTM 法规与测试标准换版。自动跳过目录页、裁剪页眉页脚、识别扫描件，并提供左侧条款大纲树快速定位。
+                  </p>
+                </div>
+                <div class="mt-6 pt-4 border-t flex items-center justify-between text-sm font-medium" style="border-color: var(--border-subtle); color: var(--accent);">
+                  <span>进入标准文档工作台</span>
+                  <svg aria-hidden="true" class="m-arrow" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/></svg>
+                </div>
+              </button>
+            </div>
+
+            <!-- 若本地已有历史比对记录，提供一键续看入口 -->
+            <div v-if="historyList.length > 0" class="mt-10 space-y-3">
+              <div class="text-xs font-medium" style="color: var(--text-muted);">最近本地比对记录 · 一键续看</div>
+              <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
+                <button
+                  v-for="item in historyList.slice(0, 3)"
+                  :key="'res-' + item.id"
+                  type="button"
+                  class="resume-pill"
+                  @click="loadHistoryItem(item.id)"
+                >
+                  <div class="min-w-0">
+                    <div class="flex items-center gap-1.5">
+                      <span class="text-[10px] px-1.5 py-0.5 rounded font-medium" :style="item.mode === 'doc' ? 'background: var(--diff-ren-bg); color: var(--diff-ren-text);' : 'background: var(--bg-raised); color: var(--text-muted);'">
+                        {{ item.mode === 'doc' ? '标准' : 'Excel' }}
+                      </span>
+                      <span class="text-xs font-medium truncate" style="color: var(--text-primary);">{{ shortName(item.new_filename) }}</span>
+                    </div>
+                    <div class="text-[11px] mono mt-1" style="color: var(--text-muted);">
+                      +{{ (item.summary && item.summary.added) || 0 }} / -{{ (item.summary && item.summary.deleted) || 0 }} / ~{{ (item.summary && item.summary.modified) || 0 }} · {{ formatShortTime(item.created_at) }}
+                    </div>
+                  </div>
+                  <svg aria-hidden="true" class="m-arrow" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" style="color: var(--text-muted);"><line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/></svg>
+                </button>
+              </div>
+            </div>
+            </div>
+
+            <footer class="welcome-footer">
+              <span>Standard Diff Workbench · 面向轻工产品测试工程师的本地标准换版对比工具</span>
+              <span class="mono">FastAPI + Vue 3 · SQLite 本地归档 · 127.0.0.1:8001</span>
+            </footer>
+          </div>
+        </section>
+      </main>
+
+      <!-- ===================== 模式 A 视图 1：Excel Protocol 双文件上传 ===================== -->
+      <main v-else-if="appMode === 'excel' && viewMode === 'upload'" id="main-content" tabindex="-1" class="flex-1 px-6 py-8">
+        <div class="max-w-[1280px] mx-auto space-y-6 stage-enter">
+          <!-- 顶部标题与核心机制说明 -->
+          <div>
+            <h1 class="text-2xl font-semibold tracking-tight" style="color: var(--text-primary);">
+              对比新旧两版 Protocol，精准定位每一处增删改
+            </h1>
+            <p class="mt-1.5 text-sm" style="color: var(--text-secondary);">
+              支持 <span class="mono">.xlsx</span> 与带宏 <span class="mono">.xlsm</span>，自动展开合并单元格、默认忽略隐藏行列，按主键智能对齐防插行错位。
+            </p>
+          </div>
+
+          <!-- 左右双栏拖拽区 -->
+          <div class="grid grid-cols-1 lg:grid-cols-2 gap-5">
+            <!-- 左侧：旧版本 Baseline -->
+            <div
+              class="drop-card"
+              :class="{ 'is-dragover': dragOverOld, 'has-file': !!oldFile }"
+              role="button"
+              tabindex="0"
+              aria-label="选择或拖拽旧版本 Protocol Excel 文件（.xlsx 或 .xlsm）"
+              @dragover.prevent="dragOverOld = true"
+              @dragleave.prevent="onDragLeave('old', $event)"
+              @drop.prevent="onDropFile('old', $event)"
+              @click="$refs.oldFileInput.click()"
+              @keydown.enter.prevent="$refs.oldFileInput.click()"
+              @keydown.space.prevent="$refs.oldFileInput.click()"
+            >
+              <input ref="oldFileInput" type="file" accept=".xlsx,.xlsm" class="hidden" tabindex="-1" @change="onPickFile('old', $event)" />
+              <div class="flex items-start justify-between gap-3">
+                <div class="flex items-center gap-3 min-w-0">
+                  <div class="w-10 h-10 rounded-xl flex items-center justify-center flex-shrink-0" style="background: var(--diff-del-bg); color: var(--diff-del-text); border: 1px solid var(--diff-del-border);">
+                    <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/></svg>
+                  </div>
+                  <div class="min-w-0">
+                    <div class="text-xs font-medium" style="color: var(--text-muted);">旧版本 Protocol（Baseline）</div>
+                    <div class="text-base font-semibold mt-0.5 truncate max-w-[340px]" style="color: var(--text-primary);" :title="oldFile ? oldFile.name : ''">
+                      {{ oldFile ? oldFile.name : '拖拽或点击选择旧版 Excel 文件' }}
+                    </div>
+                  </div>
+                </div>
+                <button v-if="oldFile" class="btn btn--ghost btn--sm" @click.stop="clearFile('old')" @keydown.enter.stop @keydown.space.stop>更换</button>
+              </div>
+
+              <div v-if="!oldFile" class="mt-6 py-6 rounded-xl text-center border border-dashed" style="border-color: var(--border-subtle); background: var(--bg-canvas);">
+                <div class="text-sm" style="color: var(--text-secondary);">将上一版基准协议拖放至此</div>
+                <div class="text-xs mt-1 mono" style="color: var(--text-muted);">支持 .xlsx / .xlsm · 自动提取公式缓存值</div>
+              </div>
+
+              <div v-else class="mt-5 pt-4 border-t flex flex-wrap items-center gap-3 text-xs mono" style="border-color: var(--border-subtle); color: var(--text-secondary);">
+                <span>{{ formatFileSize(oldFile.size) }}</span>
+                <template v-if="inspectData && inspectData.old">
+                  <span>·</span>
+                  <span>{{ inspectData.old.sheet_count }} 个工作表</span>
+                  <span>·</span>
+                  <span>已识别 {{ totalMerged(inspectData.old) }} 处合并区域</span>
+                </template>
+                <span v-else-if="inspectLoading" style="color: var(--accent);">正在解析工作表结构…</span>
+              </div>
+            </div>
+
+            <!-- 右侧：新版本 Target -->
+            <div
+              class="drop-card"
+              :class="{ 'is-dragover': dragOverNew, 'has-file': !!newFile }"
+              role="button"
+              tabindex="0"
+              aria-label="选择或拖拽新版本 Protocol Excel 文件（.xlsx 或 .xlsm）"
+              @dragover.prevent="dragOverNew = true"
+              @dragleave.prevent="onDragLeave('new', $event)"
+              @drop.prevent="onDropFile('new', $event)"
+              @click="$refs.newFileInput.click()"
+              @keydown.enter.prevent="$refs.newFileInput.click()"
+              @keydown.space.prevent="$refs.newFileInput.click()"
+            >
+              <input ref="newFileInput" type="file" accept=".xlsx,.xlsm" class="hidden" tabindex="-1" @change="onPickFile('new', $event)" />
+              <div class="flex items-start justify-between gap-3">
+                <div class="flex items-center gap-3 min-w-0">
+                  <div class="w-10 h-10 rounded-xl flex items-center justify-center flex-shrink-0" style="background: var(--diff-add-bg); color: var(--diff-add-text); border: 1px solid var(--diff-add-border);">
+                    <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="12" y1="18" x2="12" y2="12"/><line x1="9" y1="15" x2="15" y2="15"/></svg>
+                  </div>
+                  <div class="min-w-0">
+                    <div class="text-xs font-medium" style="color: var(--text-muted);">新版本 Protocol（Target）</div>
+                    <div class="text-base font-semibold mt-0.5 truncate max-w-[340px]" style="color: var(--text-primary);" :title="newFile ? newFile.name : ''">
+                      {{ newFile ? newFile.name : '拖拽或点击选择新版 Excel 文件' }}
+                    </div>
+                  </div>
+                </div>
+                <button v-if="newFile" class="btn btn--ghost btn--sm" @click.stop="clearFile('new')" @keydown.enter.stop @keydown.space.stop>更换</button>
+              </div>
+
+              <div v-if="!newFile" class="mt-6 py-6 rounded-xl text-center border border-dashed" style="border-color: var(--border-subtle); background: var(--bg-canvas);">
+                <div class="text-sm" style="color: var(--text-secondary);">将新下发的换版协议拖放至此</div>
+                <div class="text-xs mt-1 mono" style="color: var(--text-muted);">支持 .xlsx / .xlsm · 忽略宏代码安全解析</div>
+              </div>
+
+              <div v-else class="mt-5 pt-4 border-t flex flex-wrap items-center gap-3 text-xs mono" style="border-color: var(--border-subtle); color: var(--text-secondary);">
+                <span>{{ formatFileSize(newFile.size) }}</span>
+                <template v-if="inspectData && inspectData.new">
+                  <span>·</span>
+                  <span>{{ inspectData.new.sheet_count }} 个工作表</span>
+                  <span>·</span>
+                  <span>已识别 {{ totalMerged(inspectData.new) }} 处合并区域</span>
+                </template>
+                <span v-else-if="inspectLoading" style="color: var(--accent);">正在解析工作表结构…</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- 错误提示条 -->
+          <div v-if="uploadError" class="rounded-xl px-4 py-3 text-sm flex items-center gap-2.5" style="background: var(--diff-del-bg); border: 1px solid var(--diff-del-border); color: var(--diff-del-text);">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
+            <span>{{ uploadError }}</span>
+          </div>
+
+          <!-- 4 阶段解析进度反馈轨道 -->
+          <div v-if="comparing" class="surface-card p-5 space-y-4">
+            <div class="flex items-center justify-between">
+              <div class="text-sm font-semibold" style="color: var(--text-primary);">正在执行智能换版比对</div>
+              <div class="text-xs mono" style="color: var(--accent);">{{ compareSteps[compareStepIndex] ? compareSteps[compareStepIndex].title : '' }}</div>
+            </div>
+            <div class="pipeline-rail">
+              <div
+                v-for="(st, idx) in compareSteps"
+                :key="st.key"
+                class="pipeline-step"
+                :class="{ 'is-active': idx === compareStepIndex, 'is-done': idx < compareStepIndex }"
+              >
+                <div class="flex items-center justify-between gap-2">
+                  <span class="text-xs font-medium" :style="idx <= compareStepIndex ? 'color: var(--text-primary);' : 'color: var(--text-muted);'">
+                    {{ st.title }}
+                  </span>
+                  <span class="text-[11px] mono" style="color: var(--text-muted);">0{{ idx + 1 }}</span>
+                </div>
+                <div class="text-[11px] mt-1" style="color: var(--text-muted);">{{ st.desc }}</div>
+                <div class="pipeline-bar-track">
+                  <div
+                    class="pipeline-bar-fill"
+                    :style="{ transform: 'scaleX(' + (idx < compareStepIndex ? 1 : (idx === compareStepIndex ? 0.72 : 0)) + ')' }"
+                  ></div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Sheet 匹配与对齐主键配置区 -->
+          <section v-if="inspectData && !comparing" class="surface-card overflow-hidden">
+            <div class="px-5 py-4 border-b flex flex-wrap items-center justify-between gap-4" style="border-color: var(--border-subtle);">
+              <div>
+                <h2 class="text-base font-semibold" style="color: var(--text-primary);">工作表匹配与对齐主键设置</h2>
+                <p class="text-xs mt-0.5" style="color: var(--text-secondary);">
+                  系统已自动按同名匹配工作表并推荐主键列；如新版更改了 Sheet 名称或表头行号，可直接在此手动微调。
+                </p>
+              </div>
+              <button class="btn btn--secondary btn--sm" @click="addManualSheetRow">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+                <span>添加自定义映射</span>
+              </button>
+            </div>
+
+            <div class="divide-y" style="border-color: var(--border-subtle);">
+              <div
+                v-for="(cfg, idx) in sheetConfigs"
+                :key="idx"
+                class="p-5 space-y-3"
+                :style="cfg.enabled ? '' : 'opacity: 0.56;'"
+              >
+                <div class="flex flex-wrap items-center gap-3">
+                  <!-- 启用勾选 -->
+                  <label class="inline-flex items-center gap-2 cursor-pointer select-none">
+                    <input type="checkbox" v-model="cfg.enabled" class="w-4 h-4 rounded cursor-pointer" style="accent-color: var(--accent);" :aria-label="'启用第 ' + (idx + 1) + ' 组工作表映射'" />
+                    <span class="text-xs font-medium mono" style="color: var(--text-muted);">#{{ idx + 1 }}</span>
+                  </label>
+
+                  <!-- 旧版 Sheet 选择 -->
+                  <div class="flex items-center gap-2">
+                    <span class="text-xs" style="color: var(--text-muted);">旧版</span>
+                    <select class="field-select min-w-[180px]" v-model="cfg.old_sheet" @change="onSheetMappingChange(cfg)" aria-label="选择旧版工作表">
+                      <option :value="null">（无对应旧表）</option>
+                      <option v-for="s in inspectData.old.sheets" :key="'o-' + s.name" :value="s.name">
+                        {{ s.name }}{{ s.hidden ? ' [隐藏]' : '' }} ({{ s.row_count }}行)
+                      </option>
+                    </select>
+                  </div>
+
+                  <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" style="color: var(--text-muted);"><line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/></svg>
+
+                  <!-- 新版 Sheet 选择 -->
+                  <div class="flex items-center gap-2">
+                    <span class="text-xs" style="color: var(--text-muted);">新版</span>
+                    <select class="field-select min-w-[180px]" v-model="cfg.new_sheet" @change="onSheetMappingChange(cfg)" aria-label="选择新版工作表">
+                      <option :value="null">（无对应新表）</option>
+                      <option v-for="s in inspectData.new.sheets" :key="'n-' + s.name" :value="s.name">
+                        {{ s.name }}{{ s.hidden ? ' [隐藏]' : '' }} ({{ s.row_count }}行)
+                      </option>
+                    </select>
+                  </div>
+
+                  <!-- 表头行号调整（旧/新独立） -->
+                  <div class="flex items-center gap-2 ml-auto flex-wrap">
+                    <div v-if="cfg.old_sheet" class="flex items-center gap-1.5">
+                      <span class="text-xs" style="color: var(--text-muted);">旧表头行</span>
+                      <input
+                        type="number"
+                        min="1"
+                        max="100"
+                        class="field-input w-16 text-center mono"
+                        aria-label="旧版表头行号"
+                        v-model.number="cfg.old_header_row"
+                        @change="onHeaderRowChanged(cfg, 'old')"
+                      />
+                    </div>
+                    <div v-if="cfg.new_sheet" class="flex items-center gap-1.5">
+                      <span class="text-xs" style="color: var(--text-muted);">新表头行</span>
+                      <input
+                        type="number"
+                        min="1"
+                        max="100"
+                        class="field-input w-16 text-center mono"
+                        aria-label="新版表头行号"
+                        v-model.number="cfg.new_header_row"
+                        @change="onHeaderRowChanged(cfg, 'new')"
+                      />
+                    </div>
+                    <button v-if="sheetConfigs.length > 1" class="icon-btn" @click="sheetConfigs.splice(idx, 1)" title="移除该映射" aria-label="移除该工作表映射">
+                      <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+                    </button>
+                  </div>
+                </div>
+
+                <!-- 主键列选择（1~2列）+ 大类列 -->
+                <div v-if="cfg.enabled && cfg.available_headers.length > 0" class="pl-6 flex flex-wrap items-center gap-2 pt-1">
+                  <span class="text-xs font-medium" style="color: var(--text-secondary);">对齐主键（选 1~2 列）：</span>
+                  <button
+                    v-for="col in cfg.available_headers"
+                    :key="col"
+                    type="button"
+                    class="px-2.5 py-1 rounded-md text-xs border cursor-pointer"
+                    :aria-pressed="cfg.key_columns.includes(col)"
+                    :style="cfg.key_columns.includes(col)
+                      ? 'background: var(--accent-soft); border-color: var(--accent-border); color: var(--accent); font-weight: 500;'
+                      : 'background: var(--bg-raised); border-color: var(--border-subtle); color: var(--text-secondary);'"
+                    style="transition: background-color 140ms var(--ease), border-color 140ms var(--ease), color 140ms var(--ease);"
+                    @click="toggleKeyColumn(cfg, col)"
+                  >
+                    <span>{{ col }}</span>
+                    <span v-if="cfg.recommended_keys.includes(col)" class="ml-1 text-[10px] opacity-75">推荐</span>
+                  </button>
+
+                  <div class="ml-auto flex items-center gap-2">
+                    <span class="text-xs" style="color: var(--text-muted);">大类显示列</span>
+                    <select class="field-select h-7 text-xs" v-model="cfg.category_col" aria-label="选择大类显示列">
+                      <option :value="null">无</option>
+                      <option v-for="col in cfg.available_headers" :key="'cat-' + col" :value="col">{{ col }}</option>
+                    </select>
+                  </div>
+                </div>
+                <div v-else-if="cfg.enabled" class="pl-6 text-xs" style="color: var(--text-muted);">
+                  {{ cfg.match_reason || '该工作表暂未检测到有效表头列' }}
+                </div>
+              </div>
+            </div>
+
+            <!-- 底部噪声过滤开关与开始比对主按钮 -->
+            <div class="px-5 py-4 border-t flex flex-wrap items-center justify-between gap-4" style="border-color: var(--border-subtle); background: var(--bg-raised);">
+              <div class="flex flex-wrap items-center gap-5">
+                <label class="inline-flex items-center gap-2.5 cursor-pointer select-none" role="switch" :aria-checked="options.ignore_whitespace" tabindex="0" @click.prevent="options.ignore_whitespace = !options.ignore_whitespace" @keydown.space.prevent="options.ignore_whitespace = !options.ignore_whitespace" @keydown.enter.prevent="options.ignore_whitespace = !options.ignore_whitespace">
+                  <span class="switch-track" :class="{ 'is-on': options.ignore_whitespace }"><span class="switch-knob"></span></span>
+                  <span class="text-xs" style="color: var(--text-primary);">忽略首尾空格</span>
+                </label>
+
+                <label class="inline-flex items-center gap-2.5 cursor-pointer select-none" role="switch" :aria-checked="options.ignore_newlines" tabindex="0" @click.prevent="options.ignore_newlines = !options.ignore_newlines" @keydown.space.prevent="options.ignore_newlines = !options.ignore_newlines" @keydown.enter.prevent="options.ignore_newlines = !options.ignore_newlines">
+                  <span class="switch-track" :class="{ 'is-on': options.ignore_newlines }"><span class="switch-knob"></span></span>
+                  <span class="text-xs" style="color: var(--text-primary);">忽略纯换行符差异</span>
+                </label>
+
+                <label class="inline-flex items-center gap-2.5 cursor-pointer select-none" role="switch" :aria-checked="options.ignore_hidden" tabindex="0" @click.prevent="toggleIgnoreHidden" @keydown.space.prevent="toggleIgnoreHidden" @keydown.enter.prevent="toggleIgnoreHidden">
+                  <span class="switch-track" :class="{ 'is-on': options.ignore_hidden }"><span class="switch-knob"></span></span>
+                  <span class="text-xs" style="color: var(--text-primary);">忽略隐藏行列（推荐）</span>
+                </label>
+              </div>
+
+              <button
+                class="btn btn--primary btn--lg"
+                :disabled="enabledSheetCount === 0 || comparing"
+                @click="runComparison"
+              >
+                <svg aria-hidden="true" class="icon-play-nudge" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polygon points="5 3 19 12 5 21 5 3"/></svg>
+                <span>开始智能比对（{{ enabledSheetCount }} 个工作表）</span>
+              </button>
+            </div>
+          </section>
+        </div>
+      </main>
+
+      <!-- ===================== 模式 A 视图 2：Excel Protocol 交互式 Diff 工作台 ===================== -->
+      <main v-else-if="appMode === 'excel' && viewMode === 'diff' && activeComparison" id="main-content" tabindex="-1" class="flex-1 px-6 py-6">
+        <div class="max-w-[1440px] mx-auto space-y-5 stage-enter">
+          <!-- 顶部 5 段式 KPI 统计卡片（Count-up 递增 + 点击直接筛选） -->
+          <section class="kpi-grid" aria-label="变更统计概览">
+            <button
+              class="kpi-card"
+              :class="{ 'is-active': statusFilter === 'changes' }"
+              :aria-pressed="statusFilter === 'changes'"
+              style="--kpi-accent: var(--accent);"
+              @click="setStatusFilter('changes')"
+            >
+              <div class="flex items-center justify-between gap-2">
+                <span class="text-xs font-medium" style="color: var(--text-secondary);">全部变更</span>
+                <span class="text-[11px] mono" style="color: var(--text-muted);">共 {{ animatedKpi.total }} 行</span>
+              </div>
+              <div class="kpi-value" style="color: var(--text-primary);">{{ animatedKpi.changed }}</div>
+            </button>
+
+            <button
+              class="kpi-card"
+              :class="{ 'is-active': statusFilter === 'added' }"
+              :aria-pressed="statusFilter === 'added'"
+              style="--kpi-accent: var(--diff-add-text);"
+              @click="setStatusFilter('added')"
+            >
+              <span class="text-xs font-medium" style="color: var(--text-secondary);">新增行</span>
+              <div class="kpi-value" :style="{ color: animatedKpi.added > 0 ? 'var(--diff-add-text)' : 'var(--text-muted)' }">{{ animatedKpi.added }}</div>
+            </button>
+
+            <button
+              class="kpi-card"
+              :class="{ 'is-active': statusFilter === 'deleted' }"
+              :aria-pressed="statusFilter === 'deleted'"
+              style="--kpi-accent: var(--diff-del-text);"
+              @click="setStatusFilter('deleted')"
+            >
+              <span class="text-xs font-medium" style="color: var(--text-secondary);">删除行</span>
+              <div class="kpi-value" :style="{ color: animatedKpi.deleted > 0 ? 'var(--diff-del-text)' : 'var(--text-muted)' }">{{ animatedKpi.deleted }}</div>
+            </button>
+
+            <button
+              class="kpi-card"
+              :class="{ 'is-active': statusFilter === 'modified' }"
+              :aria-pressed="statusFilter === 'modified'"
+              style="--kpi-accent: var(--diff-mod-text);"
+              @click="setStatusFilter('modified')"
+            >
+              <span class="text-xs font-medium" style="color: var(--text-secondary);">修改行</span>
+              <div class="kpi-value" :style="{ color: animatedKpi.modified > 0 ? 'var(--diff-mod-text)' : 'var(--text-muted)' }">{{ animatedKpi.modified }}</div>
+            </button>
+
+            <button
+              class="kpi-card"
+              :class="{ 'is-active': statusFilter === 'unchanged' }"
+              :aria-pressed="statusFilter === 'unchanged'"
+              style="--kpi-accent: var(--diff-unch-text);"
+              @click="setStatusFilter('unchanged')"
+            >
+              <span class="text-xs font-medium" style="color: var(--text-secondary);">无变化行</span>
+              <div class="kpi-value" style="color: var(--text-secondary);">{{ animatedKpi.unchanged }}</div>
+            </button>
+          </section>
+
+          <!-- Sheet 切换标签页（滑动指示条 + 红点角标）与筛选栏 -->
+          <section class="flex flex-wrap items-center justify-between gap-3">
+            <div class="sheet-tabs-wrap" ref="sheetTabsWrap" role="tablist" aria-label="工作表切换">
+              <div
+                class="sheet-pill-indicator"
+                :style="pillStyle"
+              ></div>
+              <button
+                v-for="(sh, idx) in resultSheets"
+                :key="sh.sheet_index"
+                :ref="el => setSheetTabRef(idx, el)"
+                role="tab"
+                :aria-selected="activeSheetIdx === idx"
+                class="sheet-tab-btn"
+                :class="{ 'is-active': activeSheetIdx === idx }"
+                @click="selectSheet(idx)"
+              >
+                <span>{{ sh.label }}</span>
+                <span
+                  class="change-badge"
+                  :class="sheetChangeCount(sh) > 0 ? 'change-badge--alert' : 'change-badge--quiet'"
+                >
+                  <span v-if="sheetChangeCount(sh) > 0" class="w-1.5 h-1.5 rounded-full bg-current"></span>
+                  <span>{{ sheetChangeCount(sh) }}</span>
+                </span>
+              </button>
+            </div>
+
+            <!-- 关键词搜索 + 标记筛选 + 展开无变化 -->
+            <div class="flex flex-wrap items-center gap-2.5 flex-1 justify-end min-w-[280px]">
+              <div class="relative flex-1 max-w-[300px]">
+                <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" class="absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" style="color: var(--text-muted);"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+                <input
+                  ref="searchInput"
+                  type="text"
+                  v-model="searchQuery"
+                  aria-label="搜索差异行关键词"
+                  placeholder="搜索关键词（如 bicycle、label、sharp）"
+                  class="field-input w-full pl-9 pr-9"
+                />
+                <button
+                  v-if="searchQuery"
+                  class="absolute right-1.5 top-1/2 -translate-y-1/2 icon-btn icon-btn--clear"
+                  @click="searchQuery = ''"
+                  aria-label="清空搜索"
+                >
+                  <svg aria-hidden="true" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+                </button>
+              </div>
+
+              <select class="field-select" v-model="tagFilter" aria-label="按人工标记筛选">
+                <option value="all">全部标记</option>
+                <option value="starred">仅看需关注</option>
+                <option value="reviewed">仅看已阅</option>
+                <option value="unreviewed">仅看未审阅</option>
+              </select>
+
+              <button
+                class="btn btn--secondary btn--sm"
+                style="height: 36px; padding: 0 12px;"
+                :aria-pressed="statusFilter === 'all'"
+                @click="toggleShowUnchanged"
+              >
+                <span>{{ statusFilter === 'all' ? '折叠无变化行' : '显示全部含无变化' }}</span>
+              </button>
+            </div>
+          </section>
+
+          <!-- 当前工作表元信息条（对齐主键、表头行、新增/删除列提示） -->
+          <div v-if="currentSheet" class="flex flex-wrap items-center justify-between gap-2 px-1 text-xs" style="color: var(--text-muted);">
+            <div class="flex flex-wrap items-center gap-3">
+              <span>对齐主键：<strong style="color: var(--text-primary); font-weight: 500;">{{ (currentSheet.key_columns || []).join(' + ') || '默认首列' }}</strong></span>
+              <span>·</span>
+              <span class="mono">表头行：旧 R{{ currentSheet.old_header_row || '-' }} / 新 R{{ currentSheet.new_header_row || '-' }}</span>
+              <template v-if="currentSheet.added_columns && currentSheet.added_columns.length">
+                <span>·</span>
+                <span style="color: var(--diff-add-text);">新增列：{{ currentSheet.added_columns.join('、') }}</span>
+              </template>
+              <template v-if="currentSheet.removed_columns && currentSheet.removed_columns.length">
+                <span>·</span>
+                <span style="color: var(--diff-del-text);">移除列：{{ currentSheet.removed_columns.join('、') }}</span>
+              </template>
+            </div>
+            <div class="mono">
+              当前显示 {{ visibleRows.length }} / {{ filteredRows.length }} 条
+            </div>
+          </div>
+
+          <!-- 差异明细列表 -->
+          <section class="diff-list-shell">
+            <!-- 表头 -->
+            <div
+              class="diff-row-header diff-list-head text-xs font-medium"
+              style="background: var(--bg-raised); color: var(--text-muted); border-bottom: 1px solid var(--border-subtle); cursor: default;"
+            >
+              <div>变更类型</div>
+              <div>行号定位</div>
+              <div>所属大类</div>
+              <div>对齐主键</div>
+              <div>变更列与内容预览（点击行展开双栏对照）</div>
+              <div class="text-right">审阅标记</div>
+            </div>
+
+            <!-- 空态 -->
+            <div v-if="filteredRows.length === 0" class="py-16 px-4 text-center space-y-3">
+              <div class="text-sm font-medium" style="color: var(--text-primary);">
+                {{ searchQuery || tagFilter !== 'all' ? '未找到符合当前筛选条件的条目' : '该工作表在当前筛选下无差异项' }}
+              </div>
+              <div class="text-xs" style="color: var(--text-muted);">
+                可清空搜索词与筛选条件，或展开全部含无变化条目查看完整内容。
+              </div>
+              <div class="flex items-center justify-center gap-2 pt-1">
+                <button
+                  v-if="searchQuery || tagFilter !== 'all' || (statusFilter !== 'changes' && statusFilter !== 'all')"
+                  class="btn btn--secondary btn--sm"
+                  @click="resetExcelFilters"
+                >清空筛选</button>
+                <button
+                  v-if="statusFilter !== 'all'"
+                  class="btn btn--ghost btn--sm"
+                  @click="setStatusFilter('all')"
+                >显示全部含无变化</button>
+              </div>
+            </div>
+
+            <!-- 差异行列表 -->
+            <transition-group name="row-list" tag="div">
+              <div
+                v-for="row in visibleRows"
+                :key="row.row_uid"
+                class="diff-row-item"
+                :class="{ 'is-expanded': expandedUid === row.row_uid }"
+              >
+                <!-- 摘要行 -->
+                <div
+                  class="diff-row-header"
+                  :class="'diff-row-header--' + row.status"
+                  role="button"
+                  tabindex="0"
+                  :aria-expanded="expandedUid === row.row_uid"
+                  @click="toggleExpandRow(row.row_uid)"
+                  @keydown.enter.prevent="toggleExpandRow(row.row_uid)"
+                  @keydown.space.prevent="toggleExpandRow(row.row_uid)"
+                >
+                  <!-- 状态 -->
+                  <div>
+                    <span class="status-pill" :class="'status-pill--' + row.status">
+                      <span class="status-dot" aria-hidden="true"></span>
+                      <span>{{ statusText(row.status) }}</span>
+                    </span>
+                  </div>
+
+                  <!-- 行号坐标 -->
+                  <div>
+                    <span
+                      class="coord-plain"
+                      :class="{ 'coord-plain--shifted': row.old_row && row.new_row && row.old_row !== row.new_row }"
+                      :title="'旧版第 ' + (row.old_row || '-') + ' 行 → 新版第 ' + (row.new_row || '-') + ' 行'"
+                    >
+                      {{ formatRowCoord(row) }}
+                    </span>
+                  </div>
+
+                  <!-- 所属大类 -->
+                  <div class="text-xs break-words" style="color: var(--text-secondary);">
+                    {{ row.category || '—' }}
+                  </div>
+
+                  <!-- 对齐主键 -->
+                  <div class="min-w-0">
+                    <div class="text-sm font-medium break-words" style="color: var(--text-primary);">
+                      {{ row.key_display }}
+                    </div>
+                    <div v-if="row.match_type === 'fuzzy'" class="text-[11px] mt-0.5 mono" style="color: var(--diff-mod-text);">
+                      模糊对齐 · {{ Math.round((row.similarity || 0) * 100) }}%
+                    </div>
+                  </div>
+
+                  <!-- 变更预览（行内词级 Diff 高亮） -->
+                  <div class="min-w-0 space-y-2 text-xs">
+                    <template v-if="row.status === 'modified'">
+                      <div
+                        v-for="col in row.changed_columns.slice(0, 3)"
+                        :key="col"
+                        class="leading-relaxed break-words"
+                      >
+                        <span class="inline-block px-1.5 py-0.5 rounded mr-1.5 font-medium text-[11px]" style="background: var(--bg-raised); color: var(--text-secondary);">
+                          {{ col }}
+                        </span>
+                        <span v-for="(seg, si) in (row.cell_diffs[col]?.segments || [])" :key="si" :class="seg.op === 'delete' ? 'tok-del' : (seg.op === 'insert' ? 'tok-ins' : '')">{{ seg.text }}</span>
+                      </div>
+                      <div v-if="row.changed_columns.length > 3" class="text-[11px]" style="color: var(--text-muted);">
+                        另有 {{ row.changed_columns.length - 3 }} 列变更，点击展开查看全部
+                      </div>
+                    </template>
+
+                    <template v-else-if="row.status === 'added'">
+                      <div class="line-clamp-2 break-words" style="color: var(--diff-add-text);">
+                        {{ summarizeRowCells(row.new_cells, row.key_display, row.category) }}
+                      </div>
+                    </template>
+
+                    <template v-else-if="row.status === 'deleted'">
+                      <div class="line-clamp-2 break-words deleted-preview-text">
+                        {{ summarizeRowCells(row.old_cells, row.key_display, row.category) }}
+                      </div>
+                    </template>
+
+                    <template v-else>
+                      <div class="line-clamp-1 break-words" style="color: var(--text-muted);">
+                        {{ summarizeRowCells(row.new_cells, row.key_display, row.category) }}
+                      </div>
+                    </template>
+
+                    <!-- 若已有工程师备注，直接给出安静预览 -->
+                    <div v-if="getReview(row.row_uid).note" class="text-[11px] flex items-center gap-1.5 pt-0.5" style="color: var(--accent);">
+                      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+                      <span class="truncate">{{ getReview(row.row_uid).note }}</span>
+                    </div>
+                  </div>
+
+                  <!-- 右侧打标与展开 -->
+                  <div class="flex items-center justify-end gap-1" @click.stop @keydown.enter.stop @keydown.space.stop>
+                    <button
+                      class="tag-btn"
+                      :class="{ 'is-starred': getReview(row.row_uid).tag === 'starred' }"
+                      :aria-pressed="getReview(row.row_uid).tag === 'starred'"
+                      @click="toggleRowTag(row.row_uid, 'starred')"
+                      title="标记为需关注"
+                      aria-label="标记为需关注"
+                    >
+                      <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" :fill="getReview(row.row_uid).tag === 'starred' ? 'currentColor' : 'none'" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>
+                    </button>
+                    <button
+                      class="tag-btn"
+                      :class="{ 'is-reviewed': getReview(row.row_uid).tag === 'reviewed' }"
+                      :aria-pressed="getReview(row.row_uid).tag === 'reviewed'"
+                      @click="toggleRowTag(row.row_uid, 'reviewed')"
+                      title="标记为已阅"
+                      aria-label="标记为已阅"
+                    >
+                      <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
+                    </button>
+                    <button
+                      class="tag-btn"
+                      @click="toggleExpandRow(row.row_uid)"
+                      :aria-expanded="expandedUid === row.row_uid"
+                      title="展开/收起详情"
+                      aria-label="展开或收起详情"
+                    >
+                      <svg
+                        aria-hidden="true"
+                        width="15"
+                        height="15"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        stroke-width="1.6"
+                        style="transition: transform 180ms var(--ease);"
+                        :style="{ transform: expandedUid === row.row_uid ? 'rotate(180deg)' : 'rotate(0deg)' }"
+                      ><polyline points="6 9 12 15 18 9"/></svg>
+                    </button>
+                  </div>
+                </div>
+
+                <!-- 展开详情抽屉：双栏旧值 vs 新值对照 + 备注 + 流式 AI 解读 -->
+                <div v-if="expandedUid === row.row_uid" class="diff-detail-drawer space-y-4">
+                  <!-- 修改项：按变更列双栏对照 -->
+                  <div v-if="row.status === 'modified'" class="space-y-3">
+                    <div class="flex items-center justify-between gap-2 flex-wrap">
+                      <span class="text-xs font-semibold" style="color: var(--text-primary);">变更列双栏精校对照（共 {{ row.changed_columns.length }} 列）</span>
+                      <div class="segmented-control" role="group" aria-label="对比视图切换">
+                        <button
+                          class="segmented-btn"
+                          :class="{ 'is-active': detailMode === 'side' }"
+                          :aria-pressed="detailMode === 'side'"
+                          @click="detailMode = 'side'"
+                        >双栏对照</button>
+                        <button
+                          class="segmented-btn"
+                          :class="{ 'is-active': detailMode === 'inline' }"
+                          :aria-pressed="detailMode === 'inline'"
+                          @click="detailMode = 'inline'"
+                        >行内高亮</button>
+                      </div>
+                    </div>
+
+                    <div
+                      v-for="col in row.changed_columns"
+                      :key="'det-' + col"
+                      class="rounded-xl overflow-hidden border"
+                      style="border-color: var(--border-subtle); background: var(--bg-surface);"
+                    >
+                      <div class="px-3.5 py-2 text-xs font-medium flex items-center justify-between border-b" style="border-color: var(--border-subtle); background: var(--bg-raised); color: var(--text-primary);">
+                        <span>{{ col }}</span>
+                        <span v-if="row.cell_diffs[col]?.col_status === 'added_col'" class="text-[11px]" style="color: var(--diff-add-text);">新版新增列</span>
+                        <span v-else-if="row.cell_diffs[col]?.col_status === 'removed_col'" class="text-[11px]" style="color: var(--diff-del-text);">旧版已移除列</span>
+                      </div>
+
+                      <!-- 双栏视图 -->
+                      <div v-if="detailMode === 'side'" class="grid grid-cols-1 md:grid-cols-2 divide-y md:divide-y-0 md:divide-x" style="border-color: var(--border-subtle);">
+                        <div class="p-3.5">
+                          <div class="text-[11px] font-medium mb-1.5" style="color: var(--diff-del-text);">旧版（Baseline · R{{ row.old_row }}）</div>
+                          <div class="text-xs whitespace-pre-wrap break-words leading-relaxed" style="color: var(--text-primary);">
+                            <template v-if="row.cell_diffs[col]?.old">
+                              <span v-for="(seg, si) in (row.cell_diffs[col]?.segments || []).filter(s => s.op !== 'insert')" :key="si" :class="seg.op === 'delete' ? 'tok-del' : ''">{{ seg.text }}</span>
+                            </template>
+                            <span v-else style="color: var(--text-muted);">（空）</span>
+                          </div>
+                        </div>
+                        <div class="p-3.5">
+                          <div class="text-[11px] font-medium mb-1.5" style="color: var(--diff-add-text);">新版（Target · R{{ row.new_row }}）</div>
+                          <div class="text-xs whitespace-pre-wrap break-words leading-relaxed" style="color: var(--text-primary);">
+                            <template v-if="row.cell_diffs[col]?.new">
+                              <span v-for="(seg, si) in (row.cell_diffs[col]?.segments || []).filter(s => s.op !== 'delete')" :key="si" :class="seg.op === 'insert' ? 'tok-ins' : ''">{{ seg.text }}</span>
+                            </template>
+                            <span v-else style="color: var(--text-muted);">（空）</span>
+                          </div>
+                        </div>
+                      </div>
+
+                      <!-- 行内融合视图 -->
+                      <div v-else class="p-3.5 text-xs whitespace-pre-wrap break-words leading-relaxed" style="color: var(--text-primary);">
+                        <span v-for="(seg, si) in (row.cell_diffs[col]?.segments || [])" :key="si" :class="seg.op === 'delete' ? 'tok-del' : (seg.op === 'insert' ? 'tok-ins' : '')">{{ seg.text }}</span>
+                      </div>
+                    </div>
+                  </div>
+
+                  <!-- 新增 / 删除 / 无变化：完整字段卡片 -->
+                  <div v-else class="rounded-xl border p-4" style="border-color: var(--border-subtle); background: var(--bg-surface);">
+                    <div class="text-xs font-semibold mb-3" style="color: var(--text-primary);">
+                      {{ row.status === 'added' ? '新版新增条目完整内容' : (row.status === 'deleted' ? '旧版已删除条目完整内容' : '未变化条目完整内容') }}
+                    </div>
+                    <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+                      <div
+                        v-for="col in (currentSheet ? currentSheet.all_columns : [])"
+                        :key="'all-' + col"
+                        v-show="(row.status === 'deleted' ? row.old_cells[col] : row.new_cells[col])"
+                        class="rounded-lg p-2.5 border"
+                        style="border-color: var(--border-subtle); background: var(--bg-raised);"
+                      >
+                        <div class="text-[11px] font-medium mb-1" style="color: var(--text-muted);">{{ col }}</div>
+                        <div class="text-xs whitespace-pre-wrap break-words" style="color: var(--text-primary);">
+                          {{ row.status === 'deleted' ? row.old_cells[col] : row.new_cells[col] }}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  <!-- 下半区：工程师备注 + 可选 AI 变更解读（直接平铺，减少盒中盒嵌套） -->
+                  <div class="pt-3.5 border-t grid grid-cols-1 lg:grid-cols-2 gap-5" style="border-color: var(--border-subtle);">
+                    <!-- 工程师备注 -->
+                    <div class="space-y-2">
+                      <div class="flex items-center justify-between">
+                        <span class="text-xs font-semibold" style="color: var(--text-primary);">工程师评估与备注</span>
+                        <span v-if="noteSavingUid === row.row_uid" class="text-[11px]" style="color: var(--text-muted);">保存中…</span>
+                        <span v-else-if="noteSavedUid === row.row_uid" class="text-[11px]" style="color: var(--diff-add-text);">已保存至本地库</span>
+                      </div>
+                      <textarea
+                        rows="2"
+                        class="field-input w-full py-2 h-auto resize-y"
+                        aria-label="工程师评估与备注"
+                        :value="getReview(row.row_uid).note"
+                        @input="onNoteInput(row.row_uid, $event.target.value)"
+                        placeholder="记录测试影响评估、样机或报价变动，导出 Excel 时自动带出…"
+                      ></textarea>
+                    </div>
+
+                    <!-- 可选 AI 变更解读（流式输出区） -->
+                    <div class="space-y-2">
+                      <div class="flex items-center justify-between gap-2">
+                        <div class="flex items-center gap-1.5">
+                          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" style="color: var(--accent);"><path d="M12 3l1.9 5.8L20 10.7l-5 3.8L16.8 21 12 17.3 7.2 21 9 14.5 4 10.7l6.1-1.9L12 3z"/></svg>
+                          <span class="text-xs font-semibold" style="color: var(--text-primary);">AI 变更解读</span>
+                        </div>
+                        <button
+                          v-if="row.status !== 'unchanged'"
+                          class="btn btn--secondary btn--sm"
+                          :disabled="aiStreamingUid === row.row_uid"
+                          @click="runAiInterpret(row)"
+                        >
+                          <span>{{ aiStreamingUid === row.row_uid ? '解读生成中…' : (getReview(row.row_uid).ai_summary ? '重新解读' : 'AI 解读') }}</span>
+                        </button>
+                      </div>
+
+                      <div v-if="aiErrorByUid[row.row_uid]" class="text-xs rounded-lg px-3 py-2" style="background: var(--diff-del-bg); color: var(--diff-del-text); border: 1px solid var(--diff-del-border);">
+                        <div>{{ aiErrorByUid[row.row_uid] }}</div>
+                        <button v-if="!apiSettings.configured" class="underline mt-1 text-xs" @click="openApiModal">立即打开 API 设置</button>
+                      </div>
+
+                      <div
+                        v-else-if="aiStreamingUid === row.row_uid || getReview(row.row_uid).ai_summary"
+                        class="text-xs leading-relaxed ai-prose rounded-lg p-3"
+                        style="background: var(--bg-surface); color: var(--text-secondary);"
+                      >
+                        <div v-html="renderMarkdown(aiStreamingUid === row.row_uid ? aiStreamBuffer : getReview(row.row_uid).ai_summary)"></div>
+                        <span v-if="aiStreamingUid === row.row_uid" class="ai-caret"></span>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </transition-group>
+
+            <!-- 大表分批渲染加载更多 -->
+            <div v-if="filteredRows.length > rowRenderLimit" class="p-4 text-center border-t" style="border-color: var(--border-subtle);">
+              <button class="btn btn--secondary" @click="rowRenderLimit += 150">
+                加载更多（剩余 {{ filteredRows.length - rowRenderLimit }} 条）
+              </button>
+              <button class="btn btn--ghost ml-2" @click="rowRenderLimit = filteredRows.length">
+                展开全部
+              </button>
+            </div>
+          </section>
+        </div>
+      </main>
+
+      <!-- ===================== 模式 B 视图 1：标准文档（ISO / GB / ASTM）双文件上传 ===================== -->
+      <main v-else-if="appMode === 'doc' && viewMode === 'upload'" id="main-content" tabindex="-1" class="flex-1 px-6 py-8">
+        <div class="max-w-[1280px] mx-auto space-y-6 stage-enter">
+          <div>
+            <h1 class="text-2xl font-semibold tracking-tight" style="color: var(--text-primary);">
+              对比新旧标准文档，自动识别条款增删、改号与数值加严
+            </h1>
+            <p class="mt-1.5 text-sm" style="color: var(--text-secondary);">
+              支持 ISO / GB / ASTM 标准 <span class="mono">.pdf</span> 与 <span class="mono">.docx</span>（含文内表格），自动裁剪页眉页脚、跳过目录并识别条款顺延改号。
+            </p>
+          </div>
+
+          <!-- 左右双栏文档拖拽区 -->
+          <div class="grid grid-cols-1 lg:grid-cols-2 gap-5">
+            <!-- 旧版标准 -->
+            <div
+              class="drop-card"
+              :class="{ 'is-dragover': docDragOverOld, 'has-file': !!docOldFile }"
+              role="button"
+              tabindex="0"
+              aria-label="选择或拖拽旧版标准文档（.pdf 或 .docx）"
+              @dragover.prevent="docDragOverOld = true"
+              @dragleave.prevent="onDocDragLeave('old', $event)"
+              @drop.prevent="onDocDropFile('old', $event)"
+              @click="$refs.docOldFileInput.click()"
+              @keydown.enter.prevent="$refs.docOldFileInput.click()"
+              @keydown.space.prevent="$refs.docOldFileInput.click()"
+            >
+              <input ref="docOldFileInput" type="file" accept=".pdf,.docx" class="hidden" tabindex="-1" @change="onDocPickFile('old', $event)" />
+              <div class="flex items-start justify-between gap-3">
+                <div class="flex items-center gap-3 min-w-0">
+                  <div class="w-10 h-10 rounded-xl flex items-center justify-center flex-shrink-0" style="background: var(--diff-del-bg); color: var(--diff-del-text); border: 1px solid var(--diff-del-border);">
+                    <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
+                  </div>
+                  <div class="min-w-0">
+                    <div class="text-xs font-medium" style="color: var(--text-muted);">旧版标准文档（Baseline）</div>
+                    <div class="text-base font-semibold mt-0.5 truncate max-w-[340px]" style="color: var(--text-primary);" :title="docOldFile ? docOldFile.name : ''">
+                      {{ docOldFile ? docOldFile.name : '拖拽或点击选择旧版 PDF / DOCX' }}
+                    </div>
+                  </div>
+                </div>
+                <button v-if="docOldFile" class="btn btn--ghost btn--sm" @click.stop="clearDocFile('old')" @keydown.enter.stop @keydown.space.stop>更换</button>
+              </div>
+
+              <div v-if="!docOldFile" class="mt-6 py-6 rounded-xl text-center border border-dashed" style="border-color: var(--border-subtle); background: var(--bg-canvas);">
+                <div class="text-sm" style="color: var(--text-secondary);">将旧版标准文件拖放至此（如 ISO 4210-4:2014）</div>
+                <div class="text-xs mt-1 mono" style="color: var(--text-muted);">支持 .pdf / .docx · 自动清洗页眉页脚与目录</div>
+              </div>
+
+              <div v-else class="mt-5 pt-4 border-t flex flex-wrap items-center gap-3 text-xs mono" style="border-color: var(--border-subtle); color: var(--text-secondary);">
+                <span>{{ formatFileSize(docOldFile.size) }}</span>
+                <template v-if="docInspectData && docInspectData.old">
+                  <span>·</span>
+                  <span>{{ docInspectData.old.page_count }} 页</span>
+                  <span>·</span>
+                  <span>切分 {{ docInspectData.old.clause_count }} 个条款</span>
+                  <template v-if="docInspectData.old.skipped_toc_pages && docInspectData.old.skipped_toc_pages.length">
+                    <span>·</span>
+                    <span>已跳过目录 P.{{ docInspectData.old.skipped_toc_pages.join(',') }}</span>
+                  </template>
+                </template>
+                <span v-else-if="docInspectLoading" style="color: var(--accent);">正在解析文档条款结构…</span>
+              </div>
+            </div>
+
+            <!-- 新版标准 -->
+            <div
+              class="drop-card"
+              :class="{ 'is-dragover': docDragOverNew, 'has-file': !!docNewFile }"
+              role="button"
+              tabindex="0"
+              aria-label="选择或拖拽新版标准文档（.pdf 或 .docx）"
+              @dragover.prevent="docDragOverNew = true"
+              @dragleave.prevent="onDocDragLeave('new', $event)"
+              @drop.prevent="onDocDropFile('new', $event)"
+              @click="$refs.docNewFileInput.click()"
+              @keydown.enter.prevent="$refs.docNewFileInput.click()"
+              @keydown.space.prevent="$refs.docNewFileInput.click()"
+            >
+              <input ref="docNewFileInput" type="file" accept=".pdf,.docx" class="hidden" tabindex="-1" @change="onDocPickFile('new', $event)" />
+              <div class="flex items-start justify-between gap-3">
+                <div class="flex items-center gap-3 min-w-0">
+                  <div class="w-10 h-10 rounded-xl flex items-center justify-center flex-shrink-0" style="background: var(--diff-add-bg); color: var(--diff-add-text); border: 1px solid var(--diff-add-border);">
+                    <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="12" y1="18" x2="12" y2="12"/><line x1="9" y1="15" x2="15" y2="15"/></svg>
+                  </div>
+                  <div class="min-w-0">
+                    <div class="text-xs font-medium" style="color: var(--text-muted);">新版标准文档（Target）</div>
+                    <div class="text-base font-semibold mt-0.5 truncate max-w-[340px]" style="color: var(--text-primary);" :title="docNewFile ? docNewFile.name : ''">
+                      {{ docNewFile ? docNewFile.name : '拖拽或点击选择新版 PDF / DOCX' }}
+                    </div>
+                  </div>
+                </div>
+                <button v-if="docNewFile" class="btn btn--ghost btn--sm" @click.stop="clearDocFile('new')" @keydown.enter.stop @keydown.space.stop>更换</button>
+              </div>
+
+              <div v-if="!docNewFile" class="mt-6 py-6 rounded-xl text-center border border-dashed" style="border-color: var(--border-subtle); background: var(--bg-canvas);">
+                <div class="text-sm" style="color: var(--text-secondary);">将新版标准文件拖放至此（如 ISO 4210-4:2023）</div>
+                <div class="text-xs mt-1 mono" style="color: var(--text-muted);">支持 .pdf / .docx · 保留 Word 内嵌表格</div>
+              </div>
+
+              <div v-else class="mt-5 pt-4 border-t flex flex-wrap items-center gap-3 text-xs mono" style="border-color: var(--border-subtle); color: var(--text-secondary);">
+                <span>{{ formatFileSize(docNewFile.size) }}</span>
+                <template v-if="docInspectData && docInspectData.new">
+                  <span>·</span>
+                  <span>{{ docInspectData.new.page_count }} 页</span>
+                  <span>·</span>
+                  <span>切分 {{ docInspectData.new.clause_count }} 个条款</span>
+                  <template v-if="docInspectData.new.skipped_toc_pages && docInspectData.new.skipped_toc_pages.length">
+                    <span>·</span>
+                    <span>已跳过目录 P.{{ docInspectData.new.skipped_toc_pages.join(',') }}</span>
+                  </template>
+                </template>
+                <span v-else-if="docInspectLoading" style="color: var(--accent);">正在解析文档条款结构…</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- 扫描件警告提示条（PDF 平均有效字符 < 30 时触发） -->
+          <div v-if="docScanWarnings.length > 0" class="scan-warning-banner" role="alert">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" class="flex-shrink-0 mt-0.5"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+            <div class="space-y-1">
+              <div class="font-semibold text-xs">扫描件 PDF 解析预警</div>
+              <div v-for="(w, wi) in docScanWarnings" :key="wi" class="text-xs leading-relaxed">{{ w }}</div>
+            </div>
+          </div>
+
+          <!-- 错误提示 -->
+          <div v-if="docUploadError" class="rounded-xl px-4 py-3 text-sm flex items-center gap-2.5" style="background: var(--diff-del-bg); border: 1px solid var(--diff-del-border); color: var(--diff-del-text);">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
+            <span>{{ docUploadError }}</span>
+          </div>
+
+          <!-- 4 阶段标准解析进度轨道 -->
+          <div v-if="docComparing" class="surface-card p-5 space-y-4">
+            <div class="flex items-center justify-between">
+              <div class="text-sm font-semibold" style="color: var(--text-primary);">正在执行标准文档条款级比对</div>
+              <div class="text-xs mono" style="color: var(--accent);">{{ docCompareSteps[docCompareStepIndex] ? docCompareSteps[docCompareStepIndex].title : '' }}</div>
+            </div>
+            <div class="pipeline-rail">
+              <div
+                v-for="(st, idx) in docCompareSteps"
+                :key="st.key"
+                class="pipeline-step"
+                :class="{ 'is-active': idx === docCompareStepIndex, 'is-done': idx < docCompareStepIndex }"
+              >
+                <div class="flex items-center justify-between gap-2">
+                  <span class="text-xs font-medium" :style="idx <= docCompareStepIndex ? 'color: var(--text-primary);' : 'color: var(--text-muted);'">{{ st.title }}</span>
+                  <span class="text-[11px] mono" style="color: var(--text-muted);">0{{ idx + 1 }}</span>
+                </div>
+                <div class="text-[11px] mt-1" style="color: var(--text-muted);">{{ st.desc }}</div>
+                <div class="pipeline-bar-track">
+                  <div class="pipeline-bar-fill" :style="{ transform: 'scaleX(' + (idx < docCompareStepIndex ? 1 : (idx === docCompareStepIndex ? 0.72 : 0)) + ')' }"></div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- 标准文档条款预览与清洗规则设置 -->
+          <section v-if="docInspectData && !docComparing" class="surface-card overflow-hidden">
+            <div class="px-5 py-4 border-b flex flex-wrap items-center justify-between gap-4" style="border-color: var(--border-subtle);">
+              <div>
+                <h2 class="text-base font-semibold" style="color: var(--text-primary);">条款切分预览与噪声清洗规则</h2>
+                <p class="text-xs mt-0.5" style="color: var(--text-secondary);">
+                  系统已自动过滤重复水印、版权行与目录页；如需保留 PDF 边缘内容，可调整上下裁剪比例。
+                </p>
+              </div>
+              <div class="text-xs mono" style="color: var(--text-muted);">
+                旧版 {{ docInspectData.old.clause_count }} 条 · 新版 {{ docInspectData.new.clause_count }} 条
+              </div>
+            </div>
+
+            <div class="grid grid-cols-1 md:grid-cols-2 divide-y md:divide-y-0 md:divide-x" style="border-color: var(--border-subtle);">
+              <div class="p-4 space-y-2.5">
+                <div class="text-xs font-medium" style="color: var(--text-secondary);">旧版已识别条款示例</div>
+                <div class="flex flex-wrap gap-1.5">
+                  <span
+                    v-for="c in (docInspectData.old.preview_clauses || [])"
+                    :key="'op-' + c.clause_id"
+                    class="coord-keycap max-w-[240px] truncate"
+                    :title="c.clause_id + (c.title && c.title !== c.clause_id ? ' ' + c.title : '')"
+                  >
+                    {{ c.clause_id }}{{ c.title && c.title !== c.clause_id ? ' ' + c.title : '' }}
+                  </span>
+                </div>
+              </div>
+              <div class="p-4 space-y-2.5">
+                <div class="text-xs font-medium" style="color: var(--text-secondary);">新版已识别条款示例</div>
+                <div class="flex flex-wrap gap-1.5">
+                  <span
+                    v-for="c in (docInspectData.new.preview_clauses || [])"
+                    :key="'np-' + c.clause_id"
+                    class="coord-keycap max-w-[240px] truncate"
+                    :title="c.clause_id + (c.title && c.title !== c.clause_id ? ' ' + c.title : '')"
+                  >
+                    {{ c.clause_id }}{{ c.title && c.title !== c.clause_id ? ' ' + c.title : '' }}
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            <div class="px-5 py-4 border-t flex flex-wrap items-center justify-between gap-4" style="border-color: var(--border-subtle); background: var(--bg-raised);">
+              <div class="flex flex-wrap items-center gap-5">
+                <label class="inline-flex items-center gap-2.5 cursor-pointer select-none" role="switch" :aria-checked="docOptions.crop_header_footer" tabindex="0" @click.prevent="toggleDocInspectOption('crop_header_footer')" @keydown.space.prevent="toggleDocInspectOption('crop_header_footer')" @keydown.enter.prevent="toggleDocInspectOption('crop_header_footer')">
+                  <span class="switch-track" :class="{ 'is-on': docOptions.crop_header_footer }"><span class="switch-knob"></span></span>
+                  <span class="text-xs" style="color: var(--text-primary);">裁剪 PDF 页眉页脚（上下各 {{ Math.round(docOptions.header_ratio * 100) }}%）</span>
+                </label>
+
+                <label class="inline-flex items-center gap-2.5 cursor-pointer select-none" role="switch" :aria-checked="docOptions.skip_toc" tabindex="0" @click.prevent="toggleDocInspectOption('skip_toc')" @keydown.space.prevent="toggleDocInspectOption('skip_toc')" @keydown.enter.prevent="toggleDocInspectOption('skip_toc')">
+                  <span class="switch-track" :class="{ 'is-on': docOptions.skip_toc }"><span class="switch-knob"></span></span>
+                  <span class="text-xs" style="color: var(--text-primary);">自动跳过目录页</span>
+                </label>
+
+                <label class="inline-flex items-center gap-2.5 cursor-pointer select-none" role="switch" :aria-checked="docOptions.ignore_whitespace" tabindex="0" @click.prevent="docOptions.ignore_whitespace = !docOptions.ignore_whitespace; docOptions.ignore_newlines = docOptions.ignore_whitespace" @keydown.space.prevent="docOptions.ignore_whitespace = !docOptions.ignore_whitespace; docOptions.ignore_newlines = docOptions.ignore_whitespace" @keydown.enter.prevent="docOptions.ignore_whitespace = !docOptions.ignore_whitespace; docOptions.ignore_newlines = docOptions.ignore_whitespace">
+                  <span class="switch-track" :class="{ 'is-on': docOptions.ignore_whitespace }"><span class="switch-knob"></span></span>
+                  <span class="text-xs" style="color: var(--text-primary);">忽略排版空格与纯换行差异</span>
+                </label>
+              </div>
+
+              <button class="btn btn--primary btn--lg" :disabled="docComparing || docInspectLoading" @click="runDocComparison">
+                <svg aria-hidden="true" class="icon-play-nudge" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polygon points="5 3 19 12 5 21 5 3"/></svg>
+                <span>{{ docInspectLoading ? '正在重新解析…' : '开始条款级智能比对' }}</span>
+              </button>
+            </div>
+          </section>
+        </div>
+      </main>
+
+      <!-- ===================== 模式 B 视图 2：标准文档条款级 Diff 工作台 ===================== -->
+      <main v-else-if="appMode === 'doc' && viewMode === 'diff' && activeComparison" id="main-content" tabindex="-1" class="flex-1 px-6 py-6">
+        <div class="max-w-[1480px] mx-auto space-y-5 stage-enter">
+          <!-- 扫描件警告（若对比记录包含扫描件预警） -->
+          <div v-if="activeDocScanWarnings.length > 0" class="scan-warning-banner" role="alert">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" class="flex-shrink-0 mt-0.5"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+            <div class="text-xs space-y-0.5">
+              <div v-for="(w, wi) in activeDocScanWarnings" :key="wi">{{ w }}</div>
+            </div>
+          </div>
+
+          <!-- 顶部 6 段式条款 KPI 统计卡片（Count-up + 点击筛选） -->
+          <section class="kpi-grid kpi-grid--6" aria-label="条款变更统计">
+            <button class="kpi-card" :class="{ 'is-active': docStatusFilter === 'changes' }" :aria-pressed="docStatusFilter === 'changes'" style="--kpi-accent: var(--accent);" @click="setDocStatusFilter('changes')">
+              <div class="flex items-center justify-between gap-2">
+                <span class="text-xs font-medium" style="color: var(--text-secondary);">全部变更</span>
+                <span class="text-[11px] mono" style="color: var(--text-muted);">共 {{ docAnimatedKpi.total }} 条</span>
+              </div>
+              <div class="kpi-value" style="color: var(--text-primary);">{{ docAnimatedKpi.changed }}</div>
+            </button>
+
+            <button class="kpi-card" :class="{ 'is-active': docStatusFilter === 'added' }" :aria-pressed="docStatusFilter === 'added'" style="--kpi-accent: var(--diff-add-text);" @click="setDocStatusFilter('added')">
+              <span class="text-xs font-medium" style="color: var(--text-secondary);">新增条款</span>
+              <div class="kpi-value" :style="{ color: docAnimatedKpi.added > 0 ? 'var(--diff-add-text)' : 'var(--text-muted)' }">{{ docAnimatedKpi.added }}</div>
+            </button>
+
+            <button class="kpi-card" :class="{ 'is-active': docStatusFilter === 'deleted' }" :aria-pressed="docStatusFilter === 'deleted'" style="--kpi-accent: var(--diff-del-text);" @click="setDocStatusFilter('deleted')">
+              <span class="text-xs font-medium" style="color: var(--text-secondary);">删除条款</span>
+              <div class="kpi-value" :style="{ color: docAnimatedKpi.deleted > 0 ? 'var(--diff-del-text)' : 'var(--text-muted)' }">{{ docAnimatedKpi.deleted }}</div>
+            </button>
+
+            <button class="kpi-card" :class="{ 'is-active': docStatusFilter === 'modified' }" :aria-pressed="docStatusFilter === 'modified'" style="--kpi-accent: var(--diff-mod-text);" @click="setDocStatusFilter('modified')">
+              <span class="text-xs font-medium" style="color: var(--text-secondary);">修改条款</span>
+              <div class="kpi-value" :style="{ color: docAnimatedKpi.modified > 0 ? 'var(--diff-mod-text)' : 'var(--text-muted)' }">{{ docAnimatedKpi.modified }}</div>
+            </button>
+
+            <button class="kpi-card" :class="{ 'is-active': docStatusFilter === 'renumbered' }" :aria-pressed="docStatusFilter === 'renumbered'" style="--kpi-accent: var(--diff-ren-text);" @click="setDocStatusFilter('renumbered')">
+              <span class="text-xs font-medium" style="color: var(--text-secondary);">改号 / 顺延</span>
+              <div class="kpi-value" :style="{ color: docAnimatedKpi.renumbered > 0 ? 'var(--diff-ren-text)' : 'var(--text-muted)' }">{{ docAnimatedKpi.renumbered }}</div>
+            </button>
+
+            <button class="kpi-card" :class="{ 'is-active': docStatusFilter === 'unchanged' }" :aria-pressed="docStatusFilter === 'unchanged'" style="--kpi-accent: var(--diff-unch-text);" @click="setDocStatusFilter('unchanged')">
+              <span class="text-xs font-medium" style="color: var(--text-secondary);">无变化条款</span>
+              <div class="kpi-value" style="color: var(--text-secondary);">{{ docAnimatedKpi.unchanged }}</div>
+            </button>
+          </section>
+
+          <!-- 文档对比工具栏 -->
+          <section class="flex flex-wrap items-center justify-between gap-3">
+            <div class="flex items-center gap-2">
+              <button class="btn btn--secondary btn--sm" style="height: 36px; padding: 0 12px;" :aria-pressed="!docOutlineCollapsed" @click="docOutlineCollapsed = !docOutlineCollapsed">
+                <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>
+                <span>{{ docOutlineCollapsed ? '展开条款目录树' : '收起条款目录树' }}</span>
+              </button>
+
+              <div class="segmented-control" role="group" aria-label="条款对比视图切换">
+                <button
+                  class="segmented-btn"
+                  :class="{ 'is-active': docDetailMode === 'side' }"
+                  :aria-pressed="docDetailMode === 'side'"
+                  @click="docDetailMode = 'side'"
+                >双栏对照</button>
+                <button
+                  class="segmented-btn"
+                  :class="{ 'is-active': docDetailMode === 'inline' }"
+                  :aria-pressed="docDetailMode === 'inline'"
+                  @click="docDetailMode = 'inline'"
+                >行内词级高亮</button>
+              </div>
+            </div>
+
+            <div class="flex flex-wrap items-center gap-2.5 flex-1 justify-end min-w-[280px]">
+              <div class="relative flex-1 max-w-[320px]">
+                <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" class="absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" style="color: var(--text-muted);"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+                <input
+                  ref="docSearchInput"
+                  type="text"
+                  v-model="docSearchQuery"
+                  aria-label="搜索条款号、标题、数值或关键词"
+                  placeholder="搜索条款号、标题、数值或关键词…"
+                  class="field-input w-full pl-9 pr-9"
+                />
+                <button v-if="docSearchQuery" class="absolute right-1.5 top-1/2 -translate-y-1/2 icon-btn icon-btn--clear" @click="docSearchQuery = ''" aria-label="清空搜索">
+                  <svg aria-hidden="true" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+                </button>
+              </div>
+
+              <select class="field-select" v-model="docTagFilter" aria-label="按人工标记筛选条款">
+                <option value="all">全部标记</option>
+                <option value="starred">仅看需关注</option>
+                <option value="reviewed">仅看已阅</option>
+                <option value="unreviewed">仅看未审阅</option>
+              </select>
+
+              <button class="btn btn--secondary btn--sm" style="height: 36px; padding: 0 12px;" :aria-pressed="docStatusFilter === 'all'" @click="toggleDocShowUnchanged">
+                <span>{{ docStatusFilter === 'all' ? '折叠无变化条款' : '显示全部含无变化' }}</span>
+              </button>
+            </div>
+          </section>
+
+          <!-- 左侧条款大纲导航树 + 右侧条款 Diff 卡片区 -->
+          <div class="doc-workspace-split">
+            <!-- 左侧条款目录树 -->
+            <aside v-if="!docOutlineCollapsed" class="clause-outline-pane" aria-label="条款目录导航树">
+              <div class="px-3.5 py-2.5 border-b flex items-center justify-between gap-2" style="border-color: var(--border-subtle); background: var(--bg-raised);">
+                <span class="text-xs font-semibold" style="color: var(--text-primary);">条款目录大纲</span>
+                <button
+                  class="text-[11px] px-2 py-0.5 rounded border cursor-pointer"
+                  :aria-pressed="docOutlineChangesOnly"
+                  :style="docOutlineChangesOnly ? 'background: var(--accent-soft); border-color: var(--accent-border); color: var(--accent);' : 'background: transparent; border-color: var(--border-subtle); color: var(--text-muted);'"
+                  @click="docOutlineChangesOnly = !docOutlineChangesOnly"
+                >{{ docOutlineChangesOnly ? '仅看变更' : '筛选变更' }}</button>
+              </div>
+              <div class="flex-1 overflow-y-auto scroll-contain p-2 space-y-0.5">
+                <button
+                  v-for="cl in outlineClauses"
+                  :key="'tree-' + cl.row_uid"
+                  class="outline-item"
+                  :class="{ 'is-active': docActiveClauseUid === cl.row_uid }"
+                  :style="{ paddingLeft: (10 + Math.max(0, (cl.level || 1) - 1) * 12) + 'px' }"
+                  @click="scrollToClause(cl)"
+                >
+                  <span class="status-dot" aria-hidden="true" :style="'color: ' + docStatusColor(cl.status)"></span>
+                  <span class="inline-block min-w-[54px] mono text-[11px] flex-shrink-0" style="color: var(--text-muted);">
+                    {{ cl.status === 'renumbered' ? (cl.old_clause_id + '→' + cl.new_clause_id) : (cl.new_clause_id || cl.old_clause_id) }}
+                  </span>
+                  <span v-if="cl.title && cl.title !== (cl.new_clause_id || cl.old_clause_id)" class="truncate flex-1">{{ cl.title }}</span>
+                </button>
+                <div v-if="outlineClauses.length === 0" class="py-8 text-center text-xs" style="color: var(--text-muted);">
+                  无匹配目录条款
+                </div>
+              </div>
+            </aside>
+
+            <!-- 右侧条款差异卡片列表 -->
+            <section class="flex-1 min-w-0 space-y-3.5">
+              <div v-if="filteredDocClauses.length === 0" class="surface-card py-16 px-4 text-center space-y-3">
+                <div class="text-sm font-medium" style="color: var(--text-primary);">
+                  {{ docSearchQuery || docTagFilter !== 'all' ? '未找到符合当前筛选条件的条款' : '当前筛选下无差异条款' }}
+                </div>
+                <div class="text-xs" style="color: var(--text-muted);">
+                  可清空搜索词与筛选条件，或展开全部含无变化条款查看完整内容。
+                </div>
+                <div class="flex items-center justify-center gap-2 pt-1">
+                  <button
+                    v-if="docSearchQuery || docTagFilter !== 'all' || (docStatusFilter !== 'changes' && docStatusFilter !== 'all')"
+                    class="btn btn--secondary btn--sm"
+                    @click="resetDocFilters"
+                  >清空筛选</button>
+                  <button
+                    v-if="docStatusFilter !== 'all'"
+                    class="btn btn--ghost btn--sm"
+                    @click="setDocStatusFilter('all')"
+                  >显示全部含无变化</button>
+                </div>
+              </div>
+
+              <article
+                v-for="cl in visibleDocClauses"
+                :key="cl.row_uid"
+                :id="'clause-' + cl.row_uid"
+                class="clause-card"
+                :class="['clause-card--' + cl.status, { 'is-flash': docFlashUid === cl.row_uid }]"
+              >
+                <!-- 条款卡片抬头 -->
+                <div class="px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 border-b" style="border-color: var(--border-subtle); background: var(--bg-raised);">
+                  <div class="flex flex-wrap items-center gap-2.5 min-w-0">
+                    <span class="status-pill" :class="'status-pill--' + cl.status">
+                      <span class="status-dot"></span>
+                      <span>{{ docStatusText(cl) }}</span>
+                    </span>
+
+                    <span
+                      class="coord-plain"
+                      :class="{ 'coord-plain--shifted': cl.status === 'renumbered' }"
+                      :title="'旧条款 ' + (cl.old_clause_id || '-') + ' → 新条款 ' + (cl.new_clause_id || '-')"
+                    >
+                      {{ formatClauseCoord(cl) }}
+                    </span>
+
+                    <span v-if="formatPageCoord(cl)" class="text-[11px] mono" style="color: var(--text-muted);">
+                      {{ formatPageCoord(cl) }}
+                    </span>
+
+                    <h3 class="text-sm font-semibold break-words" style="color: var(--text-primary);">
+                      <template v-if="cl.title_changed && cl.title_segments && cl.title_segments.length">
+                        <span v-for="(seg, si) in cl.title_segments" :key="si" :class="seg.op === 'delete' ? 'tok-del' : (seg.op === 'insert' ? 'tok-ins' : '')">{{ seg.text }}</span>
+                      </template>
+                      <template v-else>{{ cl.title || '（无标题）' }}</template>
+                    </h3>
+                  </div>
+
+                  <div class="flex items-center gap-1 flex-shrink-0">
+                    <button
+                      class="tag-btn"
+                      :class="{ 'is-starred': getReview(cl.row_uid).tag === 'starred' }"
+                      :aria-pressed="getReview(cl.row_uid).tag === 'starred'"
+                      @click="toggleRowTag(cl.row_uid, 'starred')"
+                      title="标记为需关注"
+                      aria-label="标记为需关注"
+                    >
+                      <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" :fill="getReview(cl.row_uid).tag === 'starred' ? 'currentColor' : 'none'" stroke="currentColor" stroke-width="1.6"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>
+                    </button>
+                    <button
+                      class="tag-btn"
+                      :class="{ 'is-reviewed': getReview(cl.row_uid).tag === 'reviewed' }"
+                      :aria-pressed="getReview(cl.row_uid).tag === 'reviewed'"
+                      @click="toggleRowTag(cl.row_uid, 'reviewed')"
+                      title="标记为已阅"
+                      aria-label="标记为已阅"
+                    >
+                      <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><polyline points="20 6 9 17 4 12"/></svg>
+                    </button>
+                  </div>
+                </div>
+
+                <!-- 条款正文 Diff 展示（去嵌套平铺，双栏直接以发丝线分隔） -->
+                <div style="background: var(--bg-canvas);">
+                  <!-- 双栏对照视图 -->
+                  <div v-if="docDetailMode === 'side' && (cl.status === 'modified' || cl.status === 'renumbered')" class="grid grid-cols-1 md:grid-cols-2 divide-y md:divide-y-0 md:divide-x" style="border-color: var(--border-subtle);">
+                    <div class="px-4 py-3.5">
+                      <div class="text-[11px] font-medium mb-1.5" style="color: var(--diff-del-text);">旧版条款 {{ cl.old_clause_id }}（{{ cl.old_page }}）</div>
+                      <div class="text-xs whitespace-pre-wrap break-words leading-relaxed" style="color: var(--text-primary);">
+                        <template v-if="cl.content_changed && cl.content_segments && cl.content_segments.length">
+                          <span v-for="(seg, si) in cl.content_segments.filter(s => s.op !== 'insert')" :key="si" :class="seg.op === 'delete' ? 'tok-del' : ''">{{ seg.text }}</span>
+                        </template>
+                        <template v-else>{{ cl.old_content || '（空）' }}</template>
+                      </div>
+                    </div>
+
+                    <div class="px-4 py-3.5">
+                      <div class="text-[11px] font-medium mb-1.5" style="color: var(--diff-add-text);">新版条款 {{ cl.new_clause_id }}（{{ cl.new_page }}）</div>
+                      <div class="text-xs whitespace-pre-wrap break-words leading-relaxed" style="color: var(--text-primary);">
+                        <template v-if="cl.content_changed && cl.content_segments && cl.content_segments.length">
+                          <span v-for="(seg, si) in cl.content_segments.filter(s => s.op !== 'delete')" :key="si" :class="seg.op === 'insert' ? 'tok-ins' : ''">{{ seg.text }}</span>
+                        </template>
+                        <template v-else>{{ cl.new_content || '（空）' }}</template>
+                      </div>
+                    </div>
+                  </div>
+
+                  <!-- 行内词级高亮视图 -->
+                  <div v-else-if="docDetailMode === 'inline' && (cl.status === 'modified' || cl.status === 'renumbered')" class="px-4 py-3.5 text-xs whitespace-pre-wrap break-words leading-relaxed" style="color: var(--text-primary);">
+                    <template v-if="cl.content_changed && cl.content_segments && cl.content_segments.length">
+                      <span v-for="(seg, si) in cl.content_segments" :key="si" :class="seg.op === 'delete' ? 'tok-del' : (seg.op === 'insert' ? 'tok-ins' : '')">{{ seg.text }}</span>
+                    </template>
+                    <template v-else>{{ cl.new_content || (cl.status === 'renumbered' ? '（正文无变化，仅条款编号顺延）' : '（正文无内容，仅标题发生变更）') }}</template>
+                  </div>
+
+                  <!-- 新增 / 删除 / 无变化正文 -->
+                  <div v-else class="px-4 py-3.5 text-xs whitespace-pre-wrap break-words leading-relaxed">
+                    <div v-if="cl.status === 'added'" style="color: var(--diff-add-text);">{{ cl.new_content || '（无正文）' }}</div>
+                    <div v-else-if="cl.status === 'deleted'" class="deleted-preview-text">{{ cl.old_content || '（无正文）' }}</div>
+                    <div v-else style="color: var(--text-secondary);">{{ cl.new_content || '（无正文）' }}</div>
+                  </div>
+                </div>
+
+                <!-- 工程师备注 + AI 研判：默认收起为极简动作条，按需展开 -->
+                <template v-if="cl.status !== 'unchanged'">
+                  <div v-if="!isDocAuxOpen(cl)" class="clause-aux-bar">
+                    <button class="clause-aux-trigger" @click="openDocNote(cl.row_uid)">
+                      <svg aria-hidden="true" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+                      <span>添加换版备注</span>
+                    </button>
+                    <button class="clause-aux-trigger" :disabled="aiStreamingUid === cl.row_uid" @click="runAiInterpret(cl)">
+                      <svg aria-hidden="true" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" style="color: var(--accent);"><path d="M12 3l1.9 5.8L20 10.7l-5 3.8L16.8 21 12 17.3 7.2 21 9 14.5 4 10.7l6.1-1.9L12 3z"/></svg>
+                      <span>AI 解读</span>
+                    </button>
+                  </div>
+
+                  <div v-else class="border-t grid grid-cols-1 lg:grid-cols-2 divide-y lg:divide-y-0 lg:divide-x" style="border-color: var(--border-subtle); background: var(--bg-raised);">
+                    <div class="px-4 py-3 space-y-2">
+                      <div class="flex items-center justify-between">
+                        <span class="text-xs font-medium" style="color: var(--text-secondary);">工程师换版确认备注</span>
+                        <span v-if="noteSavingUid === cl.row_uid" class="text-[11px]" style="color: var(--text-muted);">保存中…</span>
+                        <span v-else-if="noteSavedUid === cl.row_uid" class="text-[11px]" style="color: var(--diff-add-text);">已保存至本地库</span>
+                      </div>
+                      <textarea
+                        :id="'doc-note-' + cl.row_uid"
+                        rows="2"
+                        class="field-input w-full py-2 h-auto resize-y"
+                        aria-label="工程师换版确认备注"
+                        :value="getReview(cl.row_uid).note"
+                        @input="onNoteInput(cl.row_uid, $event.target.value)"
+                        placeholder="记录实验室设备量程、夹具改造或 SOP 更新确认结论…"
+                      ></textarea>
+                    </div>
+
+                    <div class="px-4 py-3 space-y-2">
+                      <div class="flex items-center justify-between gap-2">
+                        <div class="flex items-center gap-1.5">
+                          <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" style="color: var(--accent);"><path d="M12 3l1.9 5.8L20 10.7l-5 3.8L16.8 21 12 17.3 7.2 21 9 14.5 4 10.7l6.1-1.9L12 3z"/></svg>
+                          <span class="text-xs font-medium" style="color: var(--text-primary);">AI 标准换版研判</span>
+                        </div>
+                        <button class="btn btn--secondary btn--sm" :disabled="aiStreamingUid === cl.row_uid" @click="runAiInterpret(cl)">
+                          <span>{{ aiStreamingUid === cl.row_uid ? '研判中…' : (getReview(cl.row_uid).ai_summary ? '重新研判' : 'AI 解读') }}</span>
+                        </button>
+                      </div>
+
+                      <div v-if="aiErrorByUid[cl.row_uid]" class="text-xs rounded-lg px-3 py-2" style="background: var(--diff-del-bg); color: var(--diff-del-text); border: 1px solid var(--diff-del-border);">
+                        <div>{{ aiErrorByUid[cl.row_uid] }}</div>
+                        <button v-if="!apiSettings.configured" class="underline mt-1 text-xs" @click="openApiModal">立即打开 API 设置</button>
+                      </div>
+                      <div v-else-if="aiStreamingUid === cl.row_uid || getReview(cl.row_uid).ai_summary" class="text-xs leading-relaxed ai-prose rounded-lg p-2.5" style="background: var(--bg-surface); color: var(--text-secondary);">
+                        <div v-html="renderMarkdown(aiStreamingUid === cl.row_uid ? aiStreamBuffer : getReview(cl.row_uid).ai_summary)"></div>
+                        <span v-if="aiStreamingUid === cl.row_uid" class="ai-caret"></span>
+                      </div>
+                    </div>
+                  </div>
+                </template>
+              </article>
+
+              <div v-if="filteredDocClauses.length > docRowRenderLimit" class="text-center pt-2">
+                <button class="btn btn--secondary" @click="docRowRenderLimit += 80">
+                  加载更多条款（剩余 {{ filteredDocClauses.length - docRowRenderLimit }} 条）
+                </button>
+                <button class="btn btn--ghost ml-2" @click="docRowRenderLimit = filteredDocClauses.length">
+                  展开全部
+                </button>
+              </div>
+            </section>
+          </div>
+        </div>
+      </main>
+    </div>
+
+    <!-- ===================== API 设置弹窗 ===================== -->
+    <div v-if="showApiModal" class="modal-backdrop" @click.self="closeApiModal">
+      <div ref="apiModalPanel" tabindex="-1" class="modal-panel p-6 space-y-5" role="dialog" aria-modal="true" aria-labelledby="api-modal-title">
+        <div class="flex items-start justify-between">
+          <div>
+            <h3 id="api-modal-title" class="text-base font-semibold" style="color: var(--text-primary);">AI 变更解读 API 设置</h3>
+            <p class="text-xs mt-1" style="color: var(--text-secondary);">兼容 OpenAI 接口格式（如 DeepSeek、OpenAI、中转站或本地 Ollama）。不配置完全不影响核心对比与导出。</p>
+          </div>
+          <button class="icon-btn" @click="closeApiModal" aria-label="关闭弹窗">
+            <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+          </button>
+        </div>
+
+        <div class="space-y-3.5">
+          <div>
+            <label for="api-base-url" class="block text-xs font-medium mb-1.5" style="color: var(--text-secondary);">Base URL</label>
+            <input id="api-base-url" type="text" class="field-input w-full mono" v-model="apiForm.base_url" placeholder="https://api.openai.com/v1" />
+          </div>
+
+          <div>
+            <label for="api-key-input" class="block text-xs font-medium mb-1.5" style="color: var(--text-secondary);">API Key</label>
+            <div class="relative">
+              <input id="api-key-input" :type="showApiKey ? 'text' : 'password'" class="field-input w-full pr-16 mono" v-model="apiForm.api_key" placeholder="sk-…" />
+              <button type="button" class="absolute right-2 top-1/2 -translate-y-1/2 text-xs px-2 py-1 rounded" style="color: var(--text-muted);" :aria-label="showApiKey ? '隐藏 API Key' : '显示 API Key'" @click="showApiKey = !showApiKey">
+                {{ showApiKey ? '隐藏' : '显示' }}
+              </button>
+            </div>
+          </div>
+
+          <div>
+            <div class="flex items-center justify-between mb-1.5">
+              <label for="api-model-input" class="text-xs font-medium" style="color: var(--text-secondary);">模型 ID</label>
+              <button type="button" class="btn btn--ghost btn--sm" :disabled="fetchingModels" @click="fetchApiModels">
+                {{ fetchingModels ? '正在拉取…' : '刷新模型列表' }}
+              </button>
+            </div>
+            <input id="api-model-input" type="text" list="api-models-datalist" class="field-input w-full mono" v-model="apiForm.model" placeholder="例如 gpt-4o-mini / deepseek-chat" />
+            <datalist id="api-models-datalist">
+              <option v-for="m in apiForm.models" :key="m" :value="m"></option>
+            </datalist>
+            <div v-if="apiForm.models.length" class="mt-2 flex flex-wrap gap-1.5 max-h-24 overflow-y-auto scroll-contain">
+              <button
+                v-for="m in apiForm.models.slice(0, 18)"
+                :key="'chip-' + m"
+                type="button"
+                class="px-2 py-0.5 rounded text-[11px] mono border cursor-pointer"
+                :style="apiForm.model === m ? 'background: var(--accent-soft); border-color: var(--accent-border); color: var(--accent);' : 'background: var(--bg-raised); border-color: var(--border-subtle); color: var(--text-secondary);'"
+                @click="apiForm.model = m"
+              >{{ m }}</button>
+            </div>
+          </div>
+
+          <div v-if="apiModalError" role="alert" class="text-xs rounded-lg px-3 py-2" style="background: var(--diff-del-bg); color: var(--diff-del-text); border: 1px solid var(--diff-del-border);">
+            {{ apiModalError }}
+          </div>
+        </div>
+
+        <div class="flex items-center justify-end gap-2 pt-2 border-t" style="border-color: var(--border-subtle);">
+          <button class="btn btn--secondary" @click="closeApiModal">取消</button>
+          <button class="btn btn--primary" :disabled="savingApi" @click="saveApiSettings">
+            {{ savingApi ? '保存中…' : '保存配置' }}
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- ===================== 调整主键与噪声规则重算弹窗 ===================== -->
+    <div v-if="showReconfigModal && activeComparison" class="modal-backdrop" @click.self="closeReconfigModal">
+      <div ref="reconfigModalPanel" tabindex="-1" class="modal-panel p-6 space-y-4" style="max-width: 640px;" role="dialog" aria-modal="true" aria-labelledby="reconfig-modal-title">
+        <div class="flex items-start justify-between">
+          <div>
+            <h3 id="reconfig-modal-title" class="text-base font-semibold" style="color: var(--text-primary);">调整对齐主键与过滤规则</h3>
+            <p class="text-xs mt-1" style="color: var(--text-secondary);">修改后将基于已归档的原始 Excel 文件即时重新计算差异，无需重新上传。</p>
+          </div>
+          <button class="icon-btn" @click="closeReconfigModal" aria-label="关闭弹窗">
+            <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+          </button>
+        </div>
+
+        <div class="space-y-3 max-h-[52vh] overflow-y-auto scroll-contain pr-1">
+          <div
+            v-for="(sc, idx) in reconfigForm.sheet_configs"
+            :key="'rc-' + idx"
+            class="rounded-xl p-3.5 border space-y-2.5"
+            style="border-color: var(--border-subtle); background: var(--bg-surface);"
+          >
+            <div class="flex items-center justify-between gap-2">
+              <span class="text-xs font-semibold" style="color: var(--text-primary);">{{ sc.label }}</span>
+              <div class="flex items-center gap-2 text-xs">
+                <span style="color: var(--text-muted);">旧表头</span>
+                <input type="number" min="1" max="100" aria-label="旧版表头行号" class="field-input w-14 h-7 text-center mono" v-model.number="sc.old_header_row" />
+                <span style="color: var(--text-muted);">新表头</span>
+                <input type="number" min="1" max="100" aria-label="新版表头行号" class="field-input w-14 h-7 text-center mono" v-model.number="sc.new_header_row" />
+              </div>
+            </div>
+            <div class="flex flex-wrap items-center gap-1.5">
+              <span class="text-[11px]" style="color: var(--text-muted);">主键（1~2列）：</span>
+              <button
+                v-for="col in sc.all_columns"
+                :key="'rck-' + col"
+                type="button"
+                :aria-pressed="sc.key_columns.includes(col)"
+                class="px-2 py-0.5 rounded text-xs border cursor-pointer"
+                :style="sc.key_columns.includes(col) ? 'background: var(--accent-soft); border-color: var(--accent-border); color: var(--accent);' : 'background: var(--bg-raised); border-color: var(--border-subtle); color: var(--text-secondary);'"
+                @click="toggleKeyColumn(sc, col)"
+              >{{ col }}</button>
+            </div>
+          </div>
+
+          <div class="flex flex-wrap items-center gap-5 pt-2">
+            <label class="inline-flex items-center gap-2 cursor-pointer" role="switch" :aria-checked="reconfigForm.ignore_whitespace" tabindex="0" @click.prevent="reconfigForm.ignore_whitespace = !reconfigForm.ignore_whitespace" @keydown.space.prevent="reconfigForm.ignore_whitespace = !reconfigForm.ignore_whitespace" @keydown.enter.prevent="reconfigForm.ignore_whitespace = !reconfigForm.ignore_whitespace">
+              <span class="switch-track" :class="{ 'is-on': reconfigForm.ignore_whitespace }"><span class="switch-knob"></span></span>
+              <span class="text-xs">忽略首尾空格</span>
+            </label>
+            <label class="inline-flex items-center gap-2 cursor-pointer" role="switch" :aria-checked="reconfigForm.ignore_newlines" tabindex="0" @click.prevent="reconfigForm.ignore_newlines = !reconfigForm.ignore_newlines" @keydown.space.prevent="reconfigForm.ignore_newlines = !reconfigForm.ignore_newlines" @keydown.enter.prevent="reconfigForm.ignore_newlines = !reconfigForm.ignore_newlines">
+              <span class="switch-track" :class="{ 'is-on': reconfigForm.ignore_newlines }"><span class="switch-knob"></span></span>
+              <span class="text-xs">忽略纯换行符差异</span>
+            </label>
+            <label class="inline-flex items-center gap-2 cursor-pointer" role="switch" :aria-checked="reconfigForm.ignore_hidden" tabindex="0" @click.prevent="reconfigForm.ignore_hidden = !reconfigForm.ignore_hidden" @keydown.space.prevent="reconfigForm.ignore_hidden = !reconfigForm.ignore_hidden" @keydown.enter.prevent="reconfigForm.ignore_hidden = !reconfigForm.ignore_hidden">
+              <span class="switch-track" :class="{ 'is-on': reconfigForm.ignore_hidden }"><span class="switch-knob"></span></span>
+              <span class="text-xs">忽略隐藏行列</span>
+            </label>
+          </div>
+        </div>
+
+        <div class="flex items-center justify-end gap-2 pt-3 border-t" style="border-color: var(--border-subtle);">
+          <button class="btn btn--secondary" @click="closeReconfigModal">取消</button>
+          <button class="btn btn--primary" :disabled="recomparing" @click="submitRecompare">
+            {{ recomparing ? '重新比对中…' : '应用并重新比对' }}
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- ===================== 模式 B：标准文档清洗规则重算弹窗 ===================== -->
+    <div v-if="showDocReconfigModal && activeComparison" class="modal-backdrop" @click.self="closeDocReconfigModal">
+      <div ref="docReconfigModalPanel" tabindex="-1" class="modal-panel p-6 space-y-4" role="dialog" aria-modal="true" aria-labelledby="doc-reconfig-title">
+        <div class="flex items-start justify-between">
+          <div>
+            <h3 id="doc-reconfig-title" class="text-base font-semibold" style="color: var(--text-primary);">调整标准文档清洗与对齐规则</h3>
+            <p class="text-xs mt-1" style="color: var(--text-secondary);">修改后将基于已归档的原始 PDF / DOCX 文件即时重新切分与比对。</p>
+          </div>
+          <button class="icon-btn" @click="closeDocReconfigModal" aria-label="关闭弹窗">
+            <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+          </button>
+        </div>
+
+        <div class="space-y-3.5">
+          <label class="inline-flex items-center gap-2.5 cursor-pointer" role="switch" :aria-checked="docReconfigForm.crop_header_footer" tabindex="0" @click.prevent="docReconfigForm.crop_header_footer = !docReconfigForm.crop_header_footer" @keydown.space.prevent="docReconfigForm.crop_header_footer = !docReconfigForm.crop_header_footer" @keydown.enter.prevent="docReconfigForm.crop_header_footer = !docReconfigForm.crop_header_footer">
+            <span class="switch-track" :class="{ 'is-on': docReconfigForm.crop_header_footer }"><span class="switch-knob"></span></span>
+            <span class="text-xs">裁剪 PDF 页眉与页脚</span>
+          </label>
+
+          <div v-if="docReconfigForm.crop_header_footer" class="grid grid-cols-2 gap-3 pl-10">
+            <div>
+              <label for="doc-header-pct" class="block text-[11px] mb-1" style="color: var(--text-muted);">顶部裁剪比例 (%)</label>
+              <input id="doc-header-pct" type="number" min="0" max="20" class="field-input w-full mono" v-model.number="docReconfigForm.header_pct" />
+            </div>
+            <div>
+              <label for="doc-footer-pct" class="block text-[11px] mb-1" style="color: var(--text-muted);">底部裁剪比例 (%)</label>
+              <input id="doc-footer-pct" type="number" min="0" max="20" class="field-input w-full mono" v-model.number="docReconfigForm.footer_pct" />
+            </div>
+          </div>
+
+          <label class="flex items-center gap-2.5 cursor-pointer" role="switch" :aria-checked="docReconfigForm.skip_toc" tabindex="0" @click.prevent="docReconfigForm.skip_toc = !docReconfigForm.skip_toc" @keydown.space.prevent="docReconfigForm.skip_toc = !docReconfigForm.skip_toc" @keydown.enter.prevent="docReconfigForm.skip_toc = !docReconfigForm.skip_toc">
+            <span class="switch-track" :class="{ 'is-on': docReconfigForm.skip_toc }"><span class="switch-knob"></span></span>
+            <span class="text-xs">自动跳过目录页（Contents / 目录）</span>
+          </label>
+
+          <label class="flex items-center gap-2.5 cursor-pointer" role="switch" :aria-checked="docReconfigForm.ignore_whitespace" tabindex="0" @click.prevent="docReconfigForm.ignore_whitespace = !docReconfigForm.ignore_whitespace; docReconfigForm.ignore_newlines = docReconfigForm.ignore_whitespace" @keydown.space.prevent="docReconfigForm.ignore_whitespace = !docReconfigForm.ignore_whitespace; docReconfigForm.ignore_newlines = docReconfigForm.ignore_whitespace" @keydown.enter.prevent="docReconfigForm.ignore_whitespace = !docReconfigForm.ignore_whitespace; docReconfigForm.ignore_newlines = docReconfigForm.ignore_whitespace">
+            <span class="switch-track" :class="{ 'is-on': docReconfigForm.ignore_whitespace }"><span class="switch-knob"></span></span>
+            <span class="text-xs">忽略排版空格与纯换行符差异</span>
+          </label>
+        </div>
+
+        <div class="flex items-center justify-end gap-2 pt-3 border-t" style="border-color: var(--border-subtle);">
+          <button class="btn btn--secondary" @click="closeDocReconfigModal">取消</button>
+          <button class="btn btn--primary" :disabled="docRecomparing" @click="submitDocRecompare">
+            {{ docRecomparing ? '重新比对中…' : '应用并重新比对' }}
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- ===================== 删除历史记录二次确认弹窗（危险操作防护） ===================== -->
+    <div v-if="deleteConfirmTarget" class="modal-backdrop" @click.self="cancelDeleteHistory">
+      <div ref="deleteModalPanel" tabindex="-1" class="modal-panel p-6 space-y-4" style="max-width: 440px;" role="alertdialog" aria-modal="true" aria-labelledby="delete-modal-title" aria-describedby="delete-modal-desc">
+        <div class="flex items-start gap-3">
+          <div class="w-9 h-9 rounded-xl flex items-center justify-center flex-shrink-0" style="background: var(--diff-del-bg); color: var(--diff-del-text); border: 1px solid var(--diff-del-border);">
+            <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>
+          </div>
+          <div class="min-w-0 flex-1">
+            <h3 id="delete-modal-title" class="text-base font-semibold" style="color: var(--text-primary);">删除这条对比记录？</h3>
+            <p id="delete-modal-desc" class="text-xs mt-1.5 leading-relaxed" style="color: var(--text-secondary);">
+              将永久删除「<span class="font-medium" style="color: var(--text-primary);">{{ shortName(deleteConfirmTarget.old_filename) }} → {{ shortName(deleteConfirmTarget.new_filename) }}</span>」及其归档原文件与工程师审阅备注，删除后无法恢复。
+            </p>
+          </div>
+        </div>
+
+        <div class="flex items-center justify-end gap-2 pt-3 border-t" style="border-color: var(--border-subtle);">
+          <button ref="deleteCancelBtn" class="btn btn--secondary" :disabled="deletingHistory" @click="cancelDeleteHistory">取消</button>
+          <button class="btn btn--danger" :disabled="deletingHistory" @click="confirmDeleteHistory">
+            {{ deletingHistory ? '正在删除…' : '删除记录' }}
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 全局轻量 Toast（常驻 polite live region，确保屏幕阅读器可靠播报） -->
+    <div class="toast-region" role="status" aria-live="polite" aria-atomic="true">
+      <div v-if="toastMessage" class="toast-pill">
+        <span class="status-dot" aria-hidden="true" :style="toastType === 'error' ? 'color: var(--diff-del-text);' : 'color: var(--diff-add-text);'"></span>
+        <span>{{ toastMessage }}</span>
+      </div>
+    </div>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
