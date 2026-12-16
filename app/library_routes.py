@@ -1,0 +1,262 @@
+"""HTTP routes for the standard and protocol library."""
+from __future__ import annotations
+
+from pathlib import Path
+import json
+import shutil
+import uuid
+
+from fastapi import APIRouter, File, Form, HTTPException, UploadFile
+from fastapi.responses import Response, StreamingResponse
+from pydantic import BaseModel, Field
+
+from app.db import LIBRARY_DIR, get_api_config, get_comparison
+from app.library_service import (
+    delete_document,
+    get_document,
+    ingest_file,
+    list_clauses,
+    list_documents,
+    retrieve_for_question,
+    search_library,
+    set_latest,
+    update_document,
+)
+from app.llm import LLMConfigError, stream_chat
+
+router = APIRouter(prefix="/api/library", tags=["library"])
+
+
+class LibraryUpdate(BaseModel):
+    doc_type: str | None = None
+    family_code: str | None = None
+    standard_code: str | None = None
+    version_label: str | None = None
+    version_year: int | None = None
+    title: str | None = None
+    status: str | None = None
+    tags: list[str] | None = None
+
+
+class AskRequest(BaseModel):
+    question: str = Field(min_length=1)
+    history: list[dict[str, str]] = Field(default_factory=list)
+
+
+def _sse(payload: dict) -> str:
+    return f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
+
+
+@router.get("/documents")
+def library_documents():
+    return {"items": list_documents()}
+
+
+@router.post("/upload")
+async def library_upload(
+    files: list[UploadFile] = File(...),
+    metadata_json: str = Form(default=""),
+):
+    overrides = {}
+    if metadata_json.strip():
+        try:
+            loaded = json.loads(metadata_json)
+        except json.JSONDecodeError as exc:
+            raise HTTPException(status_code=400, detail="metadata_json 不是有效 JSON") from exc
+        if isinstance(loaded, dict):
+            overrides = loaded
+    if not files:
+        raise HTTPException(status_code=400, detail="请至少上传一份标准或协议文件")
+    LIBRARY_DIR.mkdir(parents=True, exist_ok=True)
+    saved = []
+    for upload in files:
+        name = upload.filename or "unnamed"
+        ext = Path(name).suffix.lower()
+        if ext not in {".pdf", ".docx", ".xlsx", ".xlsm"}:
+            raise HTTPException(status_code=400, detail=f"不支持的文件类型：{name}")
+        blob = await upload.read()
+        if not blob:
+            raise HTTPException(status_code=400, detail=f"文件为空：{name}")
+        temp = LIBRARY_DIR / f"incoming_{uuid.uuid4().hex[:8]}{ext}"
+        temp.write_bytes(blob)
+        try:
+            saved.append(ingest_file(temp, source_filename=name, overrides=overrides if len(files) == 1 else None))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        finally:
+            if temp.is_file():
+                temp.unlink(missing_ok=True)
+    return {"items": saved}
+
+
+@router.patch("/documents/{doc_id}")
+def library_update(doc_id: str, body: LibraryUpdate):
+    try:
+        return update_document(doc_id, body.model_dump(exclude_unset=True))
+    except KeyError:
+        raise HTTPException(status_code=404, detail="标准库中没有这份文档") from None
+
+
+@router.post("/documents/{doc_id}/make-latest")
+def library_make_latest(doc_id: str):
+    try:
+        return set_latest(doc_id)
+    except KeyError:
+        raise HTTPException(status_code=404, detail="标准库中没有这份文档") from None
+
+
+@router.delete("/documents/{doc_id}")
+def library_delete(doc_id: str):
+    try:
+        delete_document(doc_id)
+    except KeyError:
+        raise HTTPException(status_code=404, detail="标准库中没有这份文档") from None
+    return {"ok": True, "id": doc_id}
+
+
+@router.get("/documents/{doc_id}/clauses")
+def library_clauses(doc_id: str):
+    try:
+        get_document(doc_id)
+    except KeyError:
+        raise HTTPException(status_code=404, detail="标准库中没有这份文档") from None
+    return {"items": list_clauses(doc_id)}
+
+
+@router.get("/search")
+def library_search(q: str = "", latest_only: bool = True, family: str = ""):
+    return {"items": search_library(q, latest_only=latest_only, family=family)}
+
+
+@router.get("/documents/{doc_id}/pdf-page")
+def library_pdf_page(doc_id: str, page: int, zoom: float = 1.6):
+    try:
+        doc = get_document(doc_id)
+    except KeyError:
+        raise HTTPException(status_code=404, detail="标准库中没有这份文档") from None
+    if doc["file_ext"] != "pdf":
+        raise HTTPException(status_code=400, detail="只有 PDF 可以按页预览")
+    if page < 1:
+        raise HTTPException(status_code=400, detail="页码超出范围")
+    path = Path(doc["file_path"])
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail="原始 PDF 已不在本地库中")
+    zoom = min(3.0, max(0.6, float(zoom)))
+    import pymupdf
+
+    document = pymupdf.open(str(path))
+    try:
+        if page > len(document):
+            raise HTTPException(status_code=400, detail=f"PDF 只有 {len(document)} 页")
+        pixmap = document[page - 1].get_pixmap(matrix=pymupdf.Matrix(zoom, zoom), alpha=False)
+        image = pixmap.tobytes("jpeg")
+    finally:
+        document.close()
+    return Response(content=image, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=300"})
+
+
+@router.post("/archive/{comparison_id}")
+def archive_comparison(comparison_id: str, side: str = "both"):
+    comp = get_comparison(comparison_id)
+    if comp is None:
+        raise HTTPException(status_code=404, detail="未找到比对记录")
+    sides = ["old", "new"] if side == "both" else [side]
+    if any(item not in {"old", "new"} for item in sides):
+        raise HTTPException(status_code=400, detail="side 只能是 old、new 或 both")
+    saved = []
+    for item in sides:
+        path = Path(comp.get(f"{item}_file_path") or "")
+        name = comp.get(f"{item}_filename") or path.name
+        if not path.is_file():
+            continue
+        saved.append(ingest_file(path, source_filename=name))
+    if not saved:
+        raise HTTPException(status_code=400, detail="比对原件已不在本地，无法归档")
+    return {"items": saved}
+
+
+def _ask_messages(question: str, history: list[dict[str, str]], bundle: dict) -> list[dict[str, str]]:
+    evidence = []
+    for hit in bundle["hits"]:
+        evidence.append(
+            "\n".join(
+                [
+                    f"引用标记：[{hit['citation']}]",
+                    f"标准：{hit['standard_code']} {hit['version_label']} 状态：{hit['status']}",
+                    f"条款：{hit['clause_no']} {hit['clause_title']}",
+                    f"页码：{hit['page_start'] or '—'}",
+                    hit["content"][:1800],
+                ]
+            )
+        )
+    system = (
+        "你是 SGS 实验室的标准与协议问答助手。只根据给定条款原文回答，用严谨中文。"
+        "每个事实句后必须使用给定的引用标记，格式如 [EN ISO 20957-1:2024 · 5.7.2 · P.14]。"
+        "不得编造原文没有的限值、方法或条款。若材料不足，直接说明当前标准库中未检索到对应内容。"
+    )
+    if bundle["used_obsolete"]:
+        system += " 材料含已作废版本。回答第一句必须写：注意：以下内容包含已作废版本，不能直接当作现行要求。"
+    if bundle["latest_only"]:
+        system += " 用户没有指定年份，材料只来自各标准的默认最新版。"
+    messages = [{"role": "system", "content": system}]
+    for turn in history[-6:]:
+        role = turn.get("role")
+        content = str(turn.get("content") or "").strip()
+        if role in {"user", "assistant"} and content:
+            messages.append({"role": role, "content": content[:2000]})
+    messages.append(
+        {
+            "role": "user",
+            "content": f"问题：{question}\n\n条款材料：\n\n" + "\n\n---\n\n".join(evidence),
+        }
+    )
+    return messages
+
+
+@router.post("/ask")
+async def library_ask(body: AskRequest):
+    bundle = retrieve_for_question(body.question)
+
+    async def events():
+        citations = [
+            {
+                "token": hit["citation"],
+                "doc_id": hit["doc_id"],
+                "page": hit["page_start"] or hit["page_end"],
+                "clause_no": hit["clause_no"],
+                "file_ext": hit["file_ext"],
+                "standard_code": hit["standard_code"],
+                "version_label": hit["version_label"],
+            }
+            for hit in bundle["hits"]
+        ]
+        yield _sse({"type": "citations", "items": citations, "latest_only": bundle["latest_only"]})
+        if not bundle["hits"]:
+            text = "当前标准库中未检索到对应内容。"
+            yield _sse({"type": "chunk", "text": text})
+            yield _sse({"type": "done", "text": text})
+            return
+        cfg = get_api_config()
+        if not cfg.get("base_url") or not cfg.get("model"):
+            yield _sse({"type": "error", "message": "尚未配置 AI 接口。检索结果已返回，可先查看引用条款。"})
+            return
+        parts: list[str] = []
+        if bundle["used_obsolete"]:
+            warn = "注意：以下内容包含已作废版本，不能直接当作现行要求。\n\n"
+            parts.append(warn)
+            yield _sse({"type": "chunk", "text": warn})
+        try:
+            async for chunk in stream_chat(
+                cfg["base_url"],
+                cfg["api_key"],
+                cfg["model"],
+                _ask_messages(body.question, body.history, bundle),
+            ):
+                parts.append(chunk)
+                yield _sse({"type": "chunk", "text": chunk})
+        except LLMConfigError as exc:
+            yield _sse({"type": "error", "message": str(exc)})
+            return
+        yield _sse({"type": "done", "text": "".join(parts)})
+
+    return StreamingResponse(events(), media_type="text/event-stream", headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})

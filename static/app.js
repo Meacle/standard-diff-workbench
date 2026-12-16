@@ -56,7 +56,8 @@
       document.documentElement.setAttribute("data-theme", theme.value);
 
       const sidebarCollapsed = ref(false);
-      const appMode = ref("excel"); // 'excel' | 'doc'
+      const appMode = ref("excel"); // 'excel' | 'doc' | 'library'
+      const modeTabLibrary = ref(null);
       const viewMode = ref("welcome"); // 'welcome' | 'upload' | 'diff'
 
       // ---------------- Launch Welcome Page Motion State ----------------
@@ -488,7 +489,14 @@
 
       // ---------------- Computed ----------------
       const hasOpenModal = computed(() =>
-        Boolean(showApiModal.value || showReconfigModal.value || showDocReconfigModal.value || deleteConfirmTarget.value)
+        Boolean(
+          showApiModal.value ||
+          showReconfigModal.value ||
+          showDocReconfigModal.value ||
+          deleteConfirmTarget.value ||
+          librarySearchOpen.value ||
+          libraryMeta.value
+        )
       );
 
       const enabledSheetCount = computed(() =>
@@ -628,7 +636,7 @@
       // ---------------- Topbar Mode Pill Indicator ----------------
       function updateModePill() {
         nextTick(() => {
-          const el = appMode.value === "doc" ? modeTabDoc.value : modeTabExcel.value;
+          const el = appMode.value === "library" ? modeTabLibrary.value : appMode.value === "doc" ? modeTabDoc.value : modeTabExcel.value;
           if (!el) return;
           modePillStyle.transform = `translateX(${el.offsetLeft}px)`;
           modePillStyle.width = `${el.offsetWidth}px`;
@@ -639,6 +647,13 @@
       function switchAppMode(targetMode) {
         if (viewMode.value === "welcome") {
           enterWorkbench(targetMode);
+          return;
+        }
+        if (targetMode === "library") {
+          appMode.value = "library";
+          viewMode.value = "library";
+          loadLibrary();
+          updateModePill();
           return;
         }
         if (appMode.value === targetMode) return;
@@ -658,6 +673,13 @@
       function enterWorkbench(targetMode) {
         abortActiveAiStream();
         toastMessage.value = "";
+        if (targetMode === "library") {
+          appMode.value = "library";
+          viewMode.value = "library";
+          loadLibrary();
+          updateModePill();
+          return;
+        }
         const nextMode = targetMode === "doc" ? "doc" : "excel";
         appMode.value = nextMode;
         if (activeComparison.value && (activeComparison.value.mode || "excel") === nextMode) {
@@ -2121,7 +2143,16 @@
       function onKeyDown(e) {
         const tag = (e.target && e.target.tagName) || "";
         const inField = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
+        if ((e.ctrlKey || e.metaKey) && String(e.key).toLowerCase() === "k") {
+          e.preventDefault();
+          openLibrarySearch();
+          return;
+        }
         if (e.key === "Escape") {
+          if (librarySearchOpen.value) {
+            librarySearchOpen.value = false;
+            return;
+          }
           if (deleteConfirmTarget.value) cancelDeleteHistory();
           else if (showApiModal.value) closeApiModal();
           else if (showReconfigModal.value) closeReconfigModal();
@@ -2168,6 +2199,263 @@
         noteTimers.forEach((t) => clearTimeout(t));
         noteTimers.clear();
       });
+
+      const libraryDocs = ref([]);
+      const librarySelected = ref(null);
+      const libraryClauses = ref([]);
+      const libraryQuestion = ref("");
+      const libraryChat = ref([]);
+      const libraryAsking = ref(false);
+      const librarySearchOpen = ref(false);
+      const libraryQuery = ref("");
+      const libraryHits = ref([]);
+      const libraryLatestOnly = ref(true);
+      const libraryMeta = ref(null);
+      const libraryFileInput = ref(null);
+      const librarySearchInput = ref(null);
+      const libraryCitations = ref([]);
+
+      const libraryFamilies = computed(() => {
+        const groups = new Map();
+        for (const doc of libraryDocs.value) {
+          const name = doc.family_code || doc.standard_code || "未识别标准族";
+          if (!groups.has(name)) groups.set(name, { name, open: true, docs: [] });
+          groups.get(name).docs.push(doc);
+        }
+        return Array.from(groups.values());
+      });
+
+      async function loadLibrary() {
+        const resp = await fetch("/api/library/documents");
+        const data = await resp.json();
+        libraryDocs.value = data.items || [];
+        if (librarySelected.value) {
+          const still = libraryDocs.value.find((doc) => doc.id === librarySelected.value.id);
+          librarySelected.value = still || null;
+          if (!still) libraryClauses.value = [];
+        }
+      }
+
+      async function selectLibraryDoc(doc) {
+        librarySelected.value = doc;
+        const resp = await fetch(`/api/library/documents/${encodeURIComponent(doc.id)}/clauses`);
+        const data = await resp.json();
+        libraryClauses.value = data.items || [];
+      }
+
+      async function uploadLibraryList(fileList) {
+        const body = new FormData();
+        Array.from(fileList || []).forEach((file) => body.append("files", file));
+        if (!body.has("files")) return;
+        const resp = await fetch("/api/library/upload", { method: "POST", body });
+        const data = await resp.json();
+        if (!resp.ok) {
+          showToast(formatApiError(data, "入库失败"), "error");
+          return;
+        }
+        showToast(`已入库 ${ (data.items || []).length } 份`);
+        await loadLibrary();
+        if (data.items && data.items[0]) selectLibraryDoc(data.items[0]);
+      }
+
+      function uploadLibraryFiles(event) {
+        uploadLibraryList(event.target.files);
+        event.target.value = "";
+      }
+
+      function onLibraryDrop(event) {
+        uploadLibraryList(event.dataTransfer.files);
+      }
+
+      async function makeLibraryLatest(doc) {
+        const resp = await fetch(`/api/library/documents/${encodeURIComponent(doc.id)}/make-latest`, { method: "POST" });
+        if (!resp.ok) {
+          showToast("设置默认最新版失败", "error");
+          return;
+        }
+        await loadLibrary();
+      }
+
+      async function cycleLibraryStatus(doc) {
+        const order = ["active", "obsolete", "draft"];
+        const next = order[(order.indexOf(doc.status) + 1) % order.length];
+        const resp = await fetch(`/api/library/documents/${encodeURIComponent(doc.id)}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ status: next }),
+        });
+        if (!resp.ok) {
+          showToast("更新状态失败", "error");
+          return;
+        }
+        await loadLibrary();
+      }
+
+      function openLibraryMeta(doc) {
+        libraryMeta.value = { ...doc };
+      }
+
+      async function saveLibraryMeta() {
+        const doc = libraryMeta.value;
+        const resp = await fetch(`/api/library/documents/${encodeURIComponent(doc.id)}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            standard_code: doc.standard_code,
+            family_code: doc.family_code,
+            version_label: doc.version_label,
+            version_year: doc.version_year,
+            title: doc.title,
+          }),
+        });
+        if (!resp.ok) {
+          showToast("保存元数据失败", "error");
+          return;
+        }
+        libraryMeta.value = null;
+        await loadLibrary();
+      }
+
+      async function removeLibraryDoc(doc) {
+        const resp = await fetch(`/api/library/documents/${encodeURIComponent(doc.id)}`, { method: "DELETE" });
+        if (!resp.ok) {
+          showToast("删除失败", "error");
+          return;
+        }
+        librarySelected.value = null;
+        libraryClauses.value = [];
+        await loadLibrary();
+      }
+
+      function openLibrarySearch() {
+        librarySearchOpen.value = true;
+        nextTick(() => librarySearchInput.value && librarySearchInput.value.focus());
+      }
+
+      let librarySearchTimer = null;
+      function runLibrarySearch() {
+        clearTimeout(librarySearchTimer);
+        librarySearchTimer = setTimeout(async () => {
+          const params = new URLSearchParams({
+            q: libraryQuery.value,
+            latest_only: libraryLatestOnly.value ? "true" : "false",
+          });
+          const resp = await fetch(`/api/library/search?${params.toString()}`);
+          const data = await resp.json();
+          libraryHits.value = data.items || [];
+        }, 120);
+      }
+
+      function highlightSnippet(text) {
+        return escapeHtml(text || "").replace(/\[\[(.+?)\]\]/g, "<mark>$1</mark>");
+      }
+
+      async function openSearchHit(hit) {
+        librarySearchOpen.value = false;
+        appMode.value = "library";
+        viewMode.value = "library";
+        await loadLibrary();
+        const doc = libraryDocs.value.find((item) => item.id === hit.doc_id);
+        if (doc) await selectLibraryDoc(doc);
+        if (hit.file_ext === "pdf" && hit.page_start) openLibraryPage(doc, hit.page_start);
+      }
+
+      function openLibraryPage(doc, page, side) {
+        if (!doc || doc.file_ext !== "pdf" || !page) return;
+        const url = `/api/library/documents/${encodeURIComponent(doc.id)}/pdf-page?page=${page}&zoom=1.6`;
+        const target = side === "new" ? "new" : "old";
+        if (target === "new") {
+          pdfDrawer.newPage = page;
+          pdfDrawer.newUrl = url;
+        } else if (!pdfDrawer.open) {
+          pdfDrawer.oldPage = page;
+          pdfDrawer.oldUrl = url;
+          pdfDrawer.newPage = 0;
+          pdfDrawer.newUrl = "";
+        } else {
+          pdfDrawer.newPage = page;
+          pdfDrawer.newUrl = url;
+        }
+        pdfDrawer.open = true;
+      }
+
+      function renderCitations(text) {
+        const safe = escapeHtml(text || "");
+        return safe.replace(/\[([^\]\n]+·[^\]\n]+)\]/g, (all, token) => {
+          return `<button type="button" class="page-badge" data-cite="${escapeHtml(token)}">${escapeHtml(token)}</button>`;
+        });
+      }
+
+      function onCitationClick(event) {
+        const button = event.target.closest("[data-cite]");
+        if (!button) return;
+        const token = button.getAttribute("data-cite");
+        const cite = libraryCitations.value.find((item) => item.token === token);
+        if (!cite) return;
+        const doc = libraryDocs.value.find((item) => item.id === cite.doc_id) || {
+          id: cite.doc_id,
+          file_ext: cite.file_ext,
+        };
+        const side = pdfDrawer.open && pdfDrawer.oldUrl ? "new" : "old";
+        openLibraryPage(doc, cite.page, side);
+      }
+
+      async function askLibrary() {
+        const question = libraryQuestion.value.trim();
+        if (!question) return;
+        libraryChat.value.push({ role: "user", content: question });
+        libraryQuestion.value = "";
+        libraryAsking.value = true;
+        libraryChat.value.push({ role: "assistant", content: "" });
+        const answer = libraryChat.value[libraryChat.value.length - 1];
+        try {
+          const resp = await fetch("/api/library/ask", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              question,
+              history: libraryChat.value.slice(0, -1).map((turn) => ({ role: turn.role, content: turn.content })),
+            }),
+          });
+          if (!resp.ok) {
+            const errData = await resp.json().catch(() => ({}));
+            throw new Error(formatApiError(errData, "提问失败"));
+          }
+          const reader = resp.body.getReader();
+          const decoder = new TextDecoder("utf-8");
+          let buffer = "";
+          while (true) {
+            const chunk = await reader.read();
+            if (chunk.done) break;
+            buffer += decoder.decode(chunk.value, { stream: true });
+            const frames = buffer.split("\n\n");
+            buffer = frames.pop() || "";
+            frames.forEach((frame) => {
+              const line = frame.trim();
+              if (!line.startsWith("data:")) return;
+              const evt = JSON.parse(line.slice(5).trim());
+              if (evt.type === "citations") libraryCitations.value = evt.items || [];
+              if (evt.type === "chunk") answer.content += evt.text || "";
+              if (evt.type === "error") showToast(evt.message || "AI 问答失败", "error");
+            });
+          }
+        } catch (err) {
+          answer.content = err.message || "提问失败";
+        } finally {
+          libraryAsking.value = false;
+        }
+      }
+
+      async function archiveActiveComparison() {
+        if (!activeComparison.value) return;
+        const resp = await fetch(`/api/library/archive/${encodeURIComponent(activeComparison.value.id)}?side=both`, { method: "POST" });
+        const data = await resp.json();
+        if (!resp.ok) {
+          showToast(formatApiError(data, "归档失败"), "error");
+          return;
+        }
+        showToast(`已归档 ${ (data.items || []).length } 份到标准库`);
+      }
 
       function levelOf(uid) {
         const items = (((activeComparison.value || {}).result || {}).ai_assessment || {}).items || {};
@@ -2551,6 +2839,38 @@
         saveUpdateConfig,
         checkUpdateNow,
         applyUpdateNow,
+        modeTabLibrary,
+        libraryDocs,
+        libraryFamilies,
+        librarySelected,
+        libraryClauses,
+        libraryQuestion,
+        libraryChat,
+        libraryAsking,
+        librarySearchOpen,
+        libraryQuery,
+        libraryHits,
+        libraryLatestOnly,
+        libraryMeta,
+        libraryFileInput,
+        librarySearchInput,
+        loadLibrary,
+        selectLibraryDoc,
+        uploadLibraryFiles,
+        onLibraryDrop,
+        makeLibraryLatest,
+        cycleLibraryStatus,
+        openLibraryMeta,
+        saveLibraryMeta,
+        removeLibraryDoc,
+        openLibrarySearch,
+        runLibrarySearch,
+        highlightSnippet,
+        openSearchHit,
+        renderCitations,
+        onCitationClick,
+        askLibrary,
+        archiveActiveComparison,
       };
     },
   }).mount("#app");

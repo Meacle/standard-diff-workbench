@@ -1,5 +1,6 @@
 venv/
 data/
+data/library_files/
 reference/
 __pycache__/
 *.py[cod]

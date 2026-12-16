@@ -47,6 +47,7 @@ from app.doc_diff_engine import run_standard_doc_diff
 from app.doc_parser import inspect_standard_document
 from app.excel_exporter import export_diff_report_bytes, export_doc_diff_report_bytes
 from app.excel_parser import inspect_workbook, match_sheets, parse_sheet_table
+from app.library_routes import router as library_router
 from app.llm import DEEPSEEK_PRESET, LLMConfigError, fetch_models, stream_interpret_diff
 from app import updater
 from app.word_report import build_word_report_bytes
@@ -90,10 +91,11 @@ async def lifespan(_app: FastAPI):
 
 
 app = FastAPI(
-    title="沃尔玛 Protocol 标准换版差异对比工作台",
-    version="2.1.0",
+    title="SGS 标准与协议管理系统",
+    version="2.2.0",
     lifespan=lifespan,
 )
+app.include_router(library_router)
 
 
 @app.exception_handler(Exception)

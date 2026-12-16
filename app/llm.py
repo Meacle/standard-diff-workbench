@@ -449,3 +449,63 @@ async def complete_chat(
     if not text:
         raise LLMConfigError("AI 没有返回正文")
     return text
+
+
+async def stream_chat(
+    base_url: str,
+    api_key: str,
+    model: str,
+    messages: list[dict[str, str]],
+    transport: httpx.AsyncBaseTransport | None = None,
+) -> AsyncIterator[str]:
+    """Stream a chat completion. Reasoner reasoning_content is not yielded as the answer."""
+    url_base = normalize_base_url(base_url)
+    model_id = str(model or "").strip()
+    if not url_base or not model_id:
+        raise LLMConfigError("尚未完成 API 配置：请先在【API 设置】填写 Base URL 并选择模型")
+    url = f"{url_base}/chat/completions"
+    body = build_chat_body(model_id, messages, stream=True, temperature=0.2)
+    client_kwargs: dict[str, Any] = {"timeout": httpx.Timeout(connect=15.0, read=180.0, write=20.0, pool=15.0)}
+    if transport is not None:
+        client_kwargs["transport"] = transport
+    try:
+        async with httpx.AsyncClient(**client_kwargs) as client:
+            async with client.stream("POST", url, headers=_build_headers(api_key), json=body) as resp:
+                if resp.status_code >= 400:
+                    err_text = (await resp.aread()).decode("utf-8", errors="ignore")
+                    raise LLMConfigError(translate_http_error(resp.status_code, err_text))
+                ctype = (resp.headers.get("content-type") or "").lower()
+                if "application/json" in ctype:
+                    raw = (await resp.aread()).decode("utf-8", errors="ignore")
+                    data = json.loads(raw)
+                    if isinstance(data, dict) and data.get("error"):
+                        raise LLMConfigError(translate_http_error(400, raw))
+                    message = ((data.get("choices") or [{}])[0]).get("message") or {}
+                    content = message_visible_text(message)
+                    if content:
+                        yield content
+                    return
+                async for line in resp.aiter_lines():
+                    line = line.strip()
+                    if not line or not line.startswith("data:"):
+                        continue
+                    data_str = line[5:].strip()
+                    if data_str == "[DONE]":
+                        break
+                    try:
+                        chunk_obj = json.loads(data_str)
+                    except json.JSONDecodeError:
+                        continue
+                    if isinstance(chunk_obj, dict) and chunk_obj.get("error"):
+                        raise LLMConfigError(translate_http_error(400, data_str))
+                    choices = chunk_obj.get("choices") or []
+                    if not choices:
+                        continue
+                    delta = choices[0].get("delta") or choices[0].get("message") or {}
+                    text_part = message_visible_text(delta)
+                    if text_part:
+                        yield text_part
+    except LLMConfigError:
+        raise
+    except httpx.HTTPError as exc:
+        raise LLMConfigError(translate_http_error(exc)) from exc

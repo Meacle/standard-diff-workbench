@@ -12,6 +12,7 @@ import uuid
 BASE_DIR = Path(__file__).resolve().parent.parent
 DATA_DIR = BASE_DIR / "data"
 UPLOADS_DIR = DATA_DIR / "uploads"
+LIBRARY_DIR = DATA_DIR / "library_files"
 DEFAULT_DB_PATH = DATA_DIR / "diff_workbench.db"
 
 
@@ -45,6 +46,7 @@ def _connect(db_path: Path | None = None) -> Iterator[sqlite3.Connection]:
 def init_db(db_path: Path | None = None) -> Path:
     path = _resolve_db_path(db_path)
     UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
+    LIBRARY_DIR.mkdir(parents=True, exist_ok=True)
     with _connect(path) as conn:
         conn.execute("PRAGMA journal_mode = WAL")
         conn.executescript(
@@ -92,7 +94,74 @@ def init_db(db_path: Path | None = None) -> Path:
         cols = {row["name"] for row in conn.execute("PRAGMA table_info(comparisons)").fetchall()}
         if "mode" not in cols:
             conn.execute("ALTER TABLE comparisons ADD COLUMN mode TEXT NOT NULL DEFAULT 'excel'")
+        _ensure_library_schema(conn)
     return path
+
+
+def _ensure_library_schema(conn: sqlite3.Connection) -> None:
+    """Idempotent library tables. FTS5 is rebuilt only when the virtual table is absent."""
+    conn.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS library_documents (
+            id TEXT PRIMARY KEY,
+            doc_type TEXT NOT NULL,
+            family_code TEXT NOT NULL DEFAULT '',
+            standard_code TEXT NOT NULL DEFAULT '',
+            version_label TEXT NOT NULL DEFAULT '',
+            version_year INTEGER,
+            title TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'active',
+            is_latest INTEGER NOT NULL DEFAULT 0,
+            file_path TEXT NOT NULL DEFAULT '',
+            file_ext TEXT NOT NULL DEFAULT '',
+            page_count INTEGER NOT NULL DEFAULT 0,
+            tags_json TEXT NOT NULL DEFAULT '[]',
+            supersedes_doc_id TEXT,
+            source_filename TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_library_docs_code
+            ON library_documents(standard_code, is_latest);
+        CREATE INDEX IF NOT EXISTS idx_library_docs_family
+            ON library_documents(family_code);
+
+        CREATE TABLE IF NOT EXISTS library_clauses (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            doc_id TEXT NOT NULL,
+            clause_no TEXT NOT NULL DEFAULT '',
+            clause_title TEXT NOT NULL DEFAULT '',
+            content TEXT NOT NULL DEFAULT '',
+            page_start INTEGER,
+            page_end INTEGER,
+            references_json TEXT NOT NULL DEFAULT '[]',
+            FOREIGN KEY (doc_id) REFERENCES library_documents(id) ON DELETE CASCADE
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_library_clauses_doc
+            ON library_clauses(doc_id);
+        CREATE INDEX IF NOT EXISTS idx_library_clauses_no
+            ON library_clauses(doc_id, clause_no);
+        """
+    )
+    exists = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'library_clauses_fts'"
+    ).fetchone()
+    if exists is None:
+        conn.execute(
+            """
+            CREATE VIRTUAL TABLE library_clauses_fts USING fts5(
+                clause_id UNINDEXED,
+                doc_id UNINDEXED,
+                standard_code,
+                version_label,
+                clause_no,
+                clause_title,
+                content,
+                tokenize='unicode61 remove_diacritics 2'
+            )
+            """
+        )
 
 
 def save_comparison(
