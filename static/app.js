@@ -2220,6 +2220,120 @@
       const libraryCompareIds = ref([]);
       const libraryCompareQuery = ref("");
       const libraryMatrix = ref(null);
+      const libraryChain = ref([]);
+      const libraryRevisionId = ref("");
+      const clauseNote = ref(null);
+      const libraryLabNotes = ref([]);
+      const librarySnapshotInput = ref(null);
+      const showConverter = ref(false);
+      const converterKind = ref("force");
+      const converterLeft = ref("1");
+      const converterRight = ref("");
+
+      const converterPairs = {
+        force: { left: "N", right: "lbf", factor: 4.4482216 },
+        torque: { left: "N·m", right: "ft-lb", factor: 1.3558179 },
+        length: { left: "mm", right: "in", factor: 25.4 },
+        speed: { left: "km/h", right: "mph", factor: 1.609344 },
+        mass: { left: "kg", right: "lb", factor: 0.45359237 },
+      };
+      const converterExtra = computed(() => {
+        const value = Number(converterLeft.value);
+        if (!Number.isFinite(value)) return "";
+        if (converterKind.value === "force") return `${value} N = ${(value / 9.80665).toFixed(6)} kgf`;
+        if (converterKind.value === "torque") return `${value} N·m = ${(value / 0.1129848).toFixed(6)} in-lb`;
+        if (converterKind.value === "speed") return `${value} km/h = ${(value / 3.6).toFixed(6)} m/s`;
+        return "";
+      });
+      const converterLeftLabel = computed(() => (converterPairs[converterKind.value] || converterPairs.force).left);
+      const converterRightLabel = computed(() => (converterPairs[converterKind.value] || converterPairs.force).right);
+
+      function convertUnits(side) {
+        const pair = converterPairs[converterKind.value] || converterPairs.force;
+        const source = side === "right" ? converterRight.value : converterLeft.value;
+        const value = Number(source);
+        if (!Number.isFinite(value)) return;
+        if (side === "right") converterLeft.value = String(value * pair.factor);
+        else converterRight.value = String(value / pair.factor);
+      }
+
+      async function copyConverter() {
+        const text = `${converterLeft.value} ${converterLeftLabel.value} = ${converterRight.value} ${converterRightLabel.value}`;
+        await navigator.clipboard.writeText(text);
+        showToast("已复制换算结果");
+      }
+
+      function openClauseNote(clause) {
+        const note = clause.lab_note || {};
+        clauseNote.value = {
+          clause_id: clause.id,
+          clause_no: clause.clause_no,
+          equipment_code: note.equipment_code || "",
+          fixture_tip: note.fixture_tip || "",
+          fail_points: note.fail_points || "",
+          audit_note: note.audit_note || "",
+        };
+      }
+
+      async function saveClauseNote() {
+        if (!librarySelected.value || !clauseNote.value) return;
+        const resp = await fetch(`/api/library/documents/${encodeURIComponent(librarySelected.value.id)}/notes`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(clauseNote.value),
+        });
+        if (!resp.ok) {
+          showToast("批注保存失败", "error");
+          return;
+        }
+        clauseNote.value = null;
+        await selectLibraryDoc(librarySelected.value);
+      }
+
+      async function removeClauseNote() {
+        if (!librarySelected.value || !clauseNote.value) return;
+        await fetch(`/api/library/documents/${encodeURIComponent(librarySelected.value.id)}/notes/${clauseNote.value.clause_id}`, { method: "DELETE" });
+        clauseNote.value = null;
+        await selectLibraryDoc(librarySelected.value);
+      }
+
+      async function loadLibraryChain(doc) {
+        const resp = await fetch(`/api/library/documents/${encodeURIComponent(doc.id)}/chain`);
+        const data = await resp.json();
+        libraryChain.value = data.items || [];
+        libraryRevisionId.value = data.revision_comparison_id || "";
+      }
+
+      async function exportLibrarySnapshot(full) {
+        const resp = await fetch(`/api/library/snapshot/export?full=${full ? "true" : "false"}`, { method: "POST" });
+        if (!resp.ok) {
+          showToast("导出快照失败", "error");
+          return;
+        }
+        const blob = await resp.blob();
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = full ? "library-full.zip" : "library-light.zip";
+        link.click();
+        URL.revokeObjectURL(url);
+      }
+
+      async function importLibrarySnapshot(event) {
+        const file = event.target.files && event.target.files[0];
+        event.target.value = "";
+        if (!file) return;
+        const body = new FormData();
+        body.append("file", file);
+        const resp = await fetch("/api/library/snapshot/import", { method: "POST", body });
+        const data = await resp.json();
+        if (!resp.ok) {
+          showToast(formatApiError(data, "导入失败"), "error");
+          return;
+        }
+        showToast(`新增 ${data.added} 份，跳过 ${data.skipped} 份，合并 ${data.notes_merged} 条批注`);
+        await loadLibrary();
+      }
 
       function toggleCompareDoc(id) {
         const index = libraryCompareIds.value.indexOf(id);
@@ -2310,6 +2424,7 @@
         const resp = await fetch(`/api/library/documents/${encodeURIComponent(doc.id)}/clauses`);
         const data = await resp.json();
         libraryClauses.value = data.items || [];
+        await loadLibraryChain(doc);
       }
 
       async function uploadLibraryList(fileList) {
@@ -2375,6 +2490,11 @@
             version_label: doc.version_label,
             version_year: doc.version_year,
             title: doc.title,
+            supersedes_doc_id: doc.supersedes_doc_id || "",
+            datasheet_ref: doc.datasheet_ref || "",
+            report_template_status: doc.report_template_status || "",
+            sop_ref: doc.sop_ref || "",
+            last_checked_at: doc.last_checked_at || "",
           }),
         });
         if (!resp.ok) {
@@ -2507,6 +2627,7 @@
               if (evt.type === "meta") {
                 libraryMissing.value = evt.missing_standards || [];
                 libraryCard.value = evt.aggregate || null;
+                libraryLabNotes.value = evt.lab_notes || [];
               }
               if (evt.type === "citations") libraryCitations.value = evt.items || [];
               if (evt.type === "chunk") answer.content += evt.text || "";
@@ -2956,6 +3077,25 @@
         runLibraryCompare,
         copyMatrix,
         exportMatrix,
+        libraryChain,
+        libraryRevisionId,
+        clauseNote,
+        libraryLabNotes,
+        librarySnapshotInput,
+        showConverter,
+        converterKind,
+        converterLeft,
+        converterRight,
+        converterLeftLabel,
+        converterRightLabel,
+        converterExtra,
+        convertUnits,
+        copyConverter,
+        openClauseNote,
+        saveClauseNote,
+        removeClauseNote,
+        exportLibrarySnapshot,
+        importLibrarySnapshot,
       };
     },
   }).mount("#app");

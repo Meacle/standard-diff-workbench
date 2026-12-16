@@ -162,6 +162,34 @@ def _ensure_library_schema(conn: sqlite3.Connection) -> None:
             )
             """
         )
+    columns = {row["name"] for row in conn.execute("PRAGMA table_info(library_documents)").fetchall()}
+    additions = {
+        "datasheet_ref": "TEXT NOT NULL DEFAULT ''",
+        "report_template_status": "TEXT NOT NULL DEFAULT ''",
+        "sop_ref": "TEXT NOT NULL DEFAULT ''",
+        "last_checked_at": "TEXT NOT NULL DEFAULT ''",
+        "revision_comparison_id": "TEXT NOT NULL DEFAULT ''",
+    }
+    for name, typedef in additions.items():
+        if name not in columns:
+            conn.execute(f"ALTER TABLE library_documents ADD COLUMN {name} {typedef}")
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS clause_notes (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            doc_id TEXT NOT NULL,
+            clause_id INTEGER,
+            clause_no TEXT NOT NULL DEFAULT '',
+            equipment_code TEXT NOT NULL DEFAULT '',
+            fixture_tip TEXT NOT NULL DEFAULT '',
+            fail_points TEXT NOT NULL DEFAULT '',
+            audit_note TEXT NOT NULL DEFAULT '',
+            updated_at TEXT NOT NULL,
+            FOREIGN KEY (doc_id) REFERENCES library_documents(id) ON DELETE CASCADE
+        )
+        """
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_clause_notes_doc ON clause_notes(doc_id, clause_no)")
 
 
 def save_comparison(

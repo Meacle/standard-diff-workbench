@@ -404,14 +404,47 @@ def _doc_dict(row) -> dict[str, Any]:
         "supersedes_doc_id": row["supersedes_doc_id"],
         "source_filename": row["source_filename"],
         "created_at": row["created_at"],
+        "datasheet_ref": row["datasheet_ref"] if "datasheet_ref" in row.keys() else "",
+        "report_template_status": row["report_template_status"] if "report_template_status" in row.keys() else "",
+        "sop_ref": row["sop_ref"] if "sop_ref" in row.keys() else "",
+        "last_checked_at": row["last_checked_at"] if "last_checked_at" in row.keys() else "",
+        "revision_comparison_id": row["revision_comparison_id"] if "revision_comparison_id" in row.keys() else "",
+        "needs_check": needs_standard_check(row),
         "clause_count": row["clause_count"] if "clause_count" in row.keys() else None,
     }
+
+
+def needs_standard_check(row, today=None) -> bool:
+    status = row["status"] if "status" in row.keys() else ""
+    if status != "active":
+        return False
+    raw = row["last_checked_at"] if "last_checked_at" in row.keys() else ""
+    if not str(raw or "").strip():
+        return True
+    from datetime import date, datetime
+
+    checked = datetime.strptime(str(raw)[:10], "%Y-%m-%d").date()
+    current = today or date.today()
+    return (current - checked).days > 180
 
 
 def update_document(doc_id: str, fields: dict[str, Any], db_path: Path | None = None) -> dict[str, Any]:
     current = get_document(doc_id, db_path=db_path)
     old_code = current["standard_code"]
-    allowed = ("doc_type", "family_code", "standard_code", "version_label", "title", "status")
+    allowed = (
+        "doc_type",
+        "family_code",
+        "standard_code",
+        "version_label",
+        "title",
+        "status",
+        "datasheet_ref",
+        "report_template_status",
+        "sop_ref",
+        "last_checked_at",
+        "revision_comparison_id",
+        "supersedes_doc_id",
+    )
     updates = {}
     for key in allowed:
         if key in fields and fields[key] is not None:
@@ -822,6 +855,9 @@ def penetrate_question(question: str, db_path: Path | None = None, char_budget: 
     for hit in hops:
         hit.setdefault("hop", 1)
         hit.setdefault("role", "requirement" if hit["hop"] == 1 else "method")
+    notes = notes_for_clauses([hit["clause_id"] for hit in hops if hit.get("clause_id")], db_path=db_path)
+    for hit in hops:
+        hit["lab_note"] = notes.get(hit["clause_id"])
     return {
         "intent": parsed,
         "latest_only": bundle["latest_only"],
@@ -884,12 +920,89 @@ def parse_aggregate_card(text: str) -> dict[str, Any]:
     }
 
 
-def _numbers(text: str) -> list[float]:
+LOWER_STRICT_KEYS = (
+    "distance", "deformation", "clearance", "gap", "deflection", "protrusion",
+    "最大距离", "距离", "变形", "间隙", "偏差",
+)
+HIGHER_STRICT_KEYS = ("load", "force", "cycles", "torque", "载荷", "力值", "次数", "扭矩", "疲劳")
+
+
+def strictness_direction(query: str, texts: list[str]) -> str:
+    blob = f"{query} {' '.join(texts)}".lower()
+    lower = any(key.lower() in blob for key in LOWER_STRICT_KEYS)
+    higher = any(key.lower() in blob for key in HIGHER_STRICT_KEYS)
+    if re.search(r"\d+(?:\.\d+)?\s*n\b", blob) and not lower:
+        higher = True
+    if lower and higher:
+        return "non_comparable"
+    if lower:
+        return "lower_is_stricter"
+    if higher:
+        return "higher_is_stricter"
+    return "non_comparable"
+
+
+def _measure_numbers(text: str) -> list[float]:
     cleaned = CODE_RE.sub(" ", text or "")
-    forces = re.findall(r"\b(\d+(?:\.\d+)?)\s*N\b", cleaned, flags=re.IGNORECASE)
-    if forces:
-        return [float(item) for item in forces]
+    with_unit = re.findall(r"\b(\d+(?:\.\d+)?)\s*(?:N|mm|m|km/h|cycles?)\b", cleaned, flags=re.IGNORECASE)
+    if with_unit:
+        return [float(item) for item in with_unit]
     return [float(item) for item in re.findall(r"\b(\d+(?:\.\d+)?)\b", cleaned)]
+
+
+def pick_worst_case(columns: list[dict[str, Any]], values: dict[str, list[float]], direction: str) -> dict[str, Any] | None:
+    if direction == "non_comparable":
+        distinct = {tuple(nums) for nums in values.values() if nums}
+        if len(values) >= 2 and len(distinct) > 1:
+            return {
+                "doc_id": "",
+                "standard_code": "",
+                "value": None,
+                "strictness_direction": "non_comparable",
+                "reason": "⚠️ 存在数值差异（请核对上下限方向）",
+            }
+        return None
+    scored = {}
+    for doc_id, nums in values.items():
+        if not nums:
+            continue
+        scored[doc_id] = min(nums) if direction == "lower_is_stricter" else max(nums)
+    if not scored:
+        return None
+    if direction == "lower_is_stricter":
+        worst_id = min(scored, key=scored.get)
+        word = "更小"
+    else:
+        worst_id = max(scored, key=scored.get)
+        word = "更大"
+    label = next(col["standard_code"] for col in columns if col["doc_id"] == worst_id)
+    return {
+        "doc_id": worst_id,
+        "standard_code": label,
+        "value": scored[worst_id],
+        "strictness_direction": direction,
+        "reason": f"{label} 的数值 {scored[worst_id]:g} {word}，按该指标方向更严。",
+    }
+
+
+def apply_strictness_payload(matrix: dict[str, Any], payload: dict[str, Any]) -> dict[str, Any]:
+    direction = str(payload.get("strictness_direction") or "")
+    if direction not in {"higher_is_stricter", "lower_is_stricter", "non_comparable"}:
+        direction = "non_comparable"
+    values: dict[str, list[float]] = {}
+    text_row = next((row for row in matrix.get("rows") or [] if row.get("dimension") == "要求摘录"), None)
+    if text_row:
+        for doc_id, text in (text_row.get("cells") or {}).items():
+            nums = _measure_numbers(text)
+            if nums:
+                values[doc_id] = nums
+    worst = pick_worst_case(matrix.get("columns") or [], values, direction)
+    if payload.get("reason") and worst:
+        worst["reason"] = str(payload["reason"])
+    updated = dict(matrix)
+    updated["strictness_direction"] = direction
+    updated["worst_case"] = worst
+    return updated
 
 
 def compare_documents(doc_ids: list[str], query: str, db_path: Path | None = None) -> dict[str, Any]:
@@ -923,19 +1036,11 @@ def compare_documents(doc_ids: list[str], query: str, db_path: Path | None = Non
         top = own_hits[0] if own_hits else None
         cells_clause[doc_id] = top["citation"] if top else "未检索到"
         cells_text[doc_id] = (top["content"] if top else "")[:400]
-        nums = _numbers(top["content"] if top else "")
+        nums = _measure_numbers(top["content"] if top else "")
         if nums:
-            forces[doc_id] = max(nums)
-    worst_id = max(forces, key=forces.get) if forces else ""
-    worst = None
-    if worst_id:
-        label = next(col["standard_code"] for col in columns if col["doc_id"] == worst_id)
-        worst = {
-            "doc_id": worst_id,
-            "standard_code": label,
-            "value": forces[worst_id],
-            "reason": f"{label} 的数值 {forces[worst_id]:g} 在本次命中条款中最高，先按更严的一侧安排测试。",
-        }
+            forces[doc_id] = nums
+    direction = strictness_direction(query, list(cells_text.values()))
+    worst = pick_worst_case(columns, forces, direction)
     return {
         "query": query,
         "columns": columns,
@@ -944,6 +1049,7 @@ def compare_documents(doc_ids: list[str], query: str, db_path: Path | None = Non
             {"dimension": "要求摘录", "cells": cells_text},
         ],
         "missing_by_doc": missing_by_doc,
+        "strictness_direction": direction,
         "worst_case": worst,
     }
 
@@ -959,6 +1065,7 @@ def list_clauses(doc_id: str, db_path: Path | None = None) -> list[dict[str, Any
             """,
             (doc_id,),
         ).fetchall()
+    notes = notes_for_clauses([row["id"] for row in rows], db_path=db_path)
     return [
         {
             "id": row["id"],
@@ -969,6 +1076,356 @@ def list_clauses(doc_id: str, db_path: Path | None = None) -> list[dict[str, Any
             "page_start": row["page_start"],
             "page_end": row["page_end"],
             "references": json.loads(row["references_json"] or "[]"),
+            "lab_note": notes.get(row["id"]),
         }
         for row in rows
     ]
+
+
+def _note_dict(row) -> dict[str, Any]:
+    return {
+        "id": row["id"],
+        "doc_id": row["doc_id"],
+        "clause_id": row["clause_id"],
+        "clause_no": row["clause_no"],
+        "equipment_code": row["equipment_code"],
+        "fixture_tip": row["fixture_tip"],
+        "fail_points": row["fail_points"],
+        "audit_note": row["audit_note"],
+        "updated_at": row["updated_at"],
+    }
+
+
+def notes_for_clauses(clause_ids: list[int], db_path: Path | None = None) -> dict[int, dict[str, Any]]:
+    if not clause_ids:
+        return {}
+    init_db(db_path)
+    marks = ",".join("?" for _ in clause_ids)
+    with _connect(db_path) as conn:
+        rows = conn.execute(
+            f"SELECT * FROM clause_notes WHERE clause_id IN ({marks})",
+            tuple(clause_ids),
+        ).fetchall()
+    return {int(row["clause_id"]): _note_dict(row) for row in rows if row["clause_id"] is not None}
+
+
+def save_clause_note(doc_id: str, clause_id: int, fields: dict[str, Any], db_path: Path | None = None) -> dict[str, Any]:
+    init_db(db_path)
+    with _connect(db_path) as conn:
+        clause = conn.execute(
+            "SELECT id, clause_no FROM library_clauses WHERE id = ? AND doc_id = ?",
+            (clause_id, doc_id),
+        ).fetchone()
+        if clause is None:
+            raise KeyError(clause_id)
+        existing = conn.execute(
+            "SELECT id FROM clause_notes WHERE doc_id = ? AND clause_id = ?",
+            (doc_id, clause_id),
+        ).fetchone()
+        now = _now_iso()
+        payload = (
+            str(fields.get("equipment_code") or ""),
+            str(fields.get("fixture_tip") or ""),
+            str(fields.get("fail_points") or ""),
+            str(fields.get("audit_note") or ""),
+            now,
+        )
+        if existing:
+            conn.execute(
+                """
+                UPDATE clause_notes
+                   SET equipment_code = ?, fixture_tip = ?, fail_points = ?, audit_note = ?, updated_at = ?
+                 WHERE id = ?
+                """,
+                (*payload, existing["id"]),
+            )
+            note_id = existing["id"]
+        else:
+            cur = conn.execute(
+                """
+                INSERT INTO clause_notes (
+                    doc_id, clause_id, clause_no, equipment_code, fixture_tip, fail_points, audit_note, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (doc_id, clause_id, clause["clause_no"], *payload),
+            )
+            note_id = cur.lastrowid
+        row = conn.execute("SELECT * FROM clause_notes WHERE id = ?", (note_id,)).fetchone()
+    return _note_dict(row)
+
+
+def delete_clause_note(doc_id: str, clause_id: int, db_path: Path | None = None) -> bool:
+    with _connect(db_path) as conn:
+        cur = conn.execute(
+            "DELETE FROM clause_notes WHERE doc_id = ? AND clause_id = ?",
+            (doc_id, clause_id),
+        )
+        return cur.rowcount > 0
+
+
+def version_chain(doc_id: str, db_path: Path | None = None) -> list[dict[str, Any]]:
+    current = get_document(doc_id, db_path=db_path)
+    docs = [item for item in list_documents(db_path=db_path) if item["standard_code"] == current["standard_code"]]
+    newer = {}
+    for item in docs:
+        if item.get("supersedes_doc_id"):
+            newer[item["supersedes_doc_id"]] = item["id"]
+    by_id = {item["id"]: item for item in docs}
+    starts = [item["id"] for item in docs if item["id"] not in newer.values()]
+    chains = []
+    for start in starts or [doc_id]:
+        chain = []
+        seen = set()
+        cursor = start
+        while cursor and cursor not in seen and cursor in by_id:
+            seen.add(cursor)
+            chain.append(by_id[cursor])
+            cursor = newer.get(cursor)
+        if doc_id in {item["id"] for item in chain}:
+            chains.append(chain)
+    if not chains:
+        return [current]
+    return max(chains, key=len)
+
+
+def suggest_revision_comparison(standard_code: str, db_path: Path | None = None) -> str:
+    from app.db import list_comparisons
+
+    code = normalize_code(standard_code)
+    if not code:
+        return ""
+    for item in list_comparisons(limit=200, db_path=db_path):
+        old_name = item.get("old_filename") or ""
+        new_name = item.get("new_filename") or ""
+        if code in old_name and code in new_name:
+            return item["id"]
+    return ""
+
+
+def export_snapshot(full: bool = False, db_path: Path | None = None) -> bytes:
+    """Knowledge-base zip only. API keys and comparison tasks are never included."""
+    import io
+    import zipfile
+
+    init_db(db_path)
+    with _connect(db_path) as conn:
+        documents = [dict(row) for row in conn.execute("SELECT * FROM library_documents").fetchall()]
+        clauses = [dict(row) for row in conn.execute("SELECT * FROM library_clauses").fetchall()]
+        notes = [dict(row) for row in conn.execute("SELECT * FROM clause_notes").fetchall()]
+    for doc in documents:
+        doc.pop("file_path", None)
+    manifest = {
+        "kind": "sgs-library-snapshot",
+        "version": "2.4.0",
+        "full": bool(full),
+        "documents": documents,
+        "clauses": clauses,
+        "notes": notes,
+    }
+    raw = json.dumps(manifest, ensure_ascii=False).encode("utf-8")
+    if b"api_key" in raw.lower() or b"sk-" in raw:
+        raise RuntimeError("快照意外包含敏感配置")
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("manifest.json", raw)
+        if full:
+            for doc in documents:
+                stored = LIBRARY_DIR / f"{doc['id']}.{doc.get('file_ext') or 'bin'}"
+                if stored.is_file():
+                    archive.write(stored, f"library_files/{stored.name}")
+    return buffer.getvalue()
+
+
+def _safe_zip_name(name: str) -> str:
+    normalized = name.replace("\\", "/").lstrip("/")
+    parts = [part for part in normalized.split("/") if part not in ("", ".")]
+    if any(part == ".." for part in parts):
+        raise ValueError(f"检测到非法压缩包路径（Zip-Slip 拦截）：{name}")
+    return "/".join(parts)
+
+
+def import_snapshot(zip_bytes: bytes, db_path: Path | None = None) -> dict[str, int]:
+    import io
+    import zipfile
+
+    init_db(db_path)
+    added = skipped = notes_merged = 0
+    with zipfile.ZipFile(io.BytesIO(zip_bytes)) as archive:
+        manifest_name = ""
+        for info in archive.infolist():
+            safe = _safe_zip_name(info.filename)
+            if safe == "manifest.json":
+                manifest_name = info.filename
+        if not manifest_name:
+            raise ValueError("快照缺少 manifest.json")
+        manifest = json.loads(archive.read(manifest_name).decode("utf-8"))
+        if manifest.get("kind") != "sgs-library-snapshot" or "documents" not in manifest:
+            raise ValueError("manifest.json 结构无效")
+        files = {}
+        for info in archive.infolist():
+            safe = _safe_zip_name(info.filename)
+            if safe.startswith("library_files/") and not info.is_dir():
+                files[Path(safe).name] = archive.read(info.filename)
+    touched = set()
+    with _connect(db_path) as conn:
+        for doc in manifest["documents"]:
+            code = normalize_code(doc.get("standard_code") or "")
+            label = str(doc.get("version_label") or "")
+            existing = conn.execute(
+                "SELECT * FROM library_documents WHERE standard_code = ? AND version_label = ?",
+                (code, label),
+            ).fetchone()
+            if existing:
+                skipped += 1
+                fill = {}
+                for key in ("datasheet_ref", "report_template_status", "sop_ref", "last_checked_at", "revision_comparison_id"):
+                    if not str(existing[key] or "").strip() and str(doc.get(key) or "").strip():
+                        fill[key] = doc[key]
+                if fill:
+                    assignments = ", ".join(f"{key} = ?" for key in fill)
+                    conn.execute(
+                        f"UPDATE library_documents SET {assignments} WHERE id = ?",
+                        (*fill.values(), existing["id"]),
+                    )
+                local_clauses = {
+                    row["clause_no"]: row["id"]
+                    for row in conn.execute(
+                        "SELECT id, clause_no FROM library_clauses WHERE doc_id = ?",
+                        (existing["id"],),
+                    ).fetchall()
+                }
+                for note in manifest.get("notes") or []:
+                    if note.get("doc_id") != doc.get("id"):
+                        continue
+                    clause_id = local_clauses.get(note.get("clause_no") or "")
+                    if not clause_id:
+                        continue
+                    duplicate = conn.execute(
+                        """
+                        SELECT 1 FROM clause_notes
+                         WHERE doc_id = ? AND clause_no = ? AND equipment_code = ?
+                           AND fixture_tip = ? AND fail_points = ? AND audit_note = ?
+                        """,
+                        (
+                            existing["id"],
+                            note.get("clause_no") or "",
+                            note.get("equipment_code") or "",
+                            note.get("fixture_tip") or "",
+                            note.get("fail_points") or "",
+                            note.get("audit_note") or "",
+                        ),
+                    ).fetchone()
+                    if duplicate:
+                        continue
+                    conn.execute(
+                        """
+                        INSERT INTO clause_notes (
+                            doc_id, clause_id, clause_no, equipment_code, fixture_tip, fail_points, audit_note, updated_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            existing["id"],
+                            clause_id,
+                            note.get("clause_no") or "",
+                            note.get("equipment_code") or "",
+                            note.get("fixture_tip") or "",
+                            note.get("fail_points") or "",
+                            note.get("audit_note") or "",
+                            note.get("updated_at") or _now_iso(),
+                        ),
+                    )
+                    notes_merged += 1
+                continue
+            new_id = uuid.uuid4().hex[:12]
+            ext = str(doc.get("file_ext") or "bin").lstrip(".")
+            blob = files.get(f"{doc.get('id')}.{ext}")
+            stored = ""
+            if blob:
+                LIBRARY_DIR.mkdir(parents=True, exist_ok=True)
+                target = LIBRARY_DIR / f"{new_id}.{ext}"
+                target.write_bytes(blob)
+                stored = str(target)
+            conn.execute(
+                """
+                INSERT INTO library_documents (
+                    id, doc_type, family_code, standard_code, version_label, version_year, title, status,
+                    is_latest, file_path, file_ext, page_count, tags_json, supersedes_doc_id, source_filename,
+                    created_at, datasheet_ref, report_template_status, sop_ref, last_checked_at, revision_comparison_id
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    new_id,
+                    doc.get("doc_type") or "standard",
+                    doc.get("family_code") or "",
+                    code,
+                    label,
+                    doc.get("version_year"),
+                    doc.get("title") or "",
+                    doc.get("status") or "active",
+                    stored,
+                    ext,
+                    int(doc.get("page_count") or 0),
+                    doc.get("tags_json") or "[]",
+                    None,
+                    doc.get("source_filename") or "",
+                    doc.get("created_at") or _now_iso(),
+                    doc.get("datasheet_ref") or "",
+                    doc.get("report_template_status") or "",
+                    doc.get("sop_ref") or "",
+                    doc.get("last_checked_at") or "",
+                    doc.get("revision_comparison_id") or "",
+                ),
+            )
+            id_map = {}
+            for clause in manifest.get("clauses") or []:
+                if clause.get("doc_id") != doc.get("id"):
+                    continue
+                cur = conn.execute(
+                    """
+                    INSERT INTO library_clauses (
+                        doc_id, clause_no, clause_title, content, page_start, page_end, references_json
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        new_id,
+                        clause.get("clause_no") or "",
+                        clause.get("clause_title") or "",
+                        clause.get("content") or "",
+                        clause.get("page_start"),
+                        clause.get("page_end"),
+                        clause.get("references_json") or "[]",
+                    ),
+                )
+                id_map[clause.get("id")] = cur.lastrowid
+                _insert_fts(
+                    conn,
+                    int(cur.lastrowid),
+                    {"id": new_id, "standard_code": code, "version_label": label},
+                    clause,
+                )
+            for note in manifest.get("notes") or []:
+                if note.get("doc_id") != doc.get("id"):
+                    continue
+                conn.execute(
+                    """
+                    INSERT INTO clause_notes (
+                        doc_id, clause_id, clause_no, equipment_code, fixture_tip, fail_points, audit_note, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        new_id,
+                        id_map.get(note.get("clause_id")),
+                        note.get("clause_no") or "",
+                        note.get("equipment_code") or "",
+                        note.get("fixture_tip") or "",
+                        note.get("fail_points") or "",
+                        note.get("audit_note") or "",
+                        note.get("updated_at") or _now_iso(),
+                    ),
+                )
+                notes_merged += 1
+            touched.add(code)
+            added += 1
+        for code in touched:
+            _recompute_latest(conn, code)
+    return {"added": added, "skipped": skipped, "notes_merged": notes_merged}

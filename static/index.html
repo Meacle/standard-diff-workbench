@@ -231,6 +231,7 @@
             <span>{{ appMode === 'doc' ? '导出差异确认表' : '导出高亮 Excel' }}</span>
           </button>
 
+          <button class="btn btn--secondary" @click="showConverter = !showConverter" title="单位换算">单位换算</button>
           <button class="btn btn--secondary" @click="openLibrarySearch" title="搜索标准库 (Ctrl+K)">
             <span class="mono">Ctrl+K</span>
           </button>
@@ -2248,6 +2249,9 @@
         <aside class="glass-card p-3 space-y-3">
           <div class="flex items-center justify-between gap-2">
             <strong class="text-sm">标准族</strong>
+            <button class="btn btn--secondary btn--sm" @click="exportLibrarySnapshot(false)">导出快照</button>
+            <button class="btn btn--secondary btn--sm" @click="librarySnapshotInput.click()">导入快照</button>
+            <input ref="librarySnapshotInput" type="file" class="hidden" accept=".zip" @change="importLibrarySnapshot" />
             <button class="btn btn--secondary btn--sm" @click="libraryFileInput.click()">入库</button>
             <input ref="libraryFileInput" type="file" class="hidden" multiple accept=".pdf,.docx,.xlsx,.xlsm" @change="uploadLibraryFiles" />
           </div>
@@ -2266,6 +2270,7 @@
                 <div class="text-[11px] flex flex-wrap gap-1 mt-1">
                   <span class="mono">{{ doc.version_label || '未标版本' }}</span>
                   <span v-if="doc.is_latest">⭐ 默认最新</span>
+                  <span v-if="doc.needs_check">⏰ 需查新</span>
                   <span v-if="doc.status === 'active'">🟢 现行</span>
                   <span v-else-if="doc.status === 'obsolete'">🔴 作废</span>
                   <span v-else>草案</span>
@@ -2284,7 +2289,21 @@
             <div class="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <div class="text-sm font-semibold">{{ librarySelected ? (librarySelected.standard_code || librarySelected.title) : '把标准或协议拖到这里' }}</div>
-                <div v-if="librarySelected" class="text-xs" style="color: var(--text-muted);">{{ librarySelected.source_filename }} · {{ librarySelected.clause_count }} 条</div>
+                <div v-if="librarySelected" class="text-xs" style="color: var(--text-muted);">
+                  {{ librarySelected.source_filename }} · {{ librarySelected.clause_count }} 条
+                  <span v-if="librarySelected.needs_check"> · ⏰ 需查新</span>
+                </div>
+                <div v-if="libraryChain.length" class="text-xs mt-1" style="color: var(--text-secondary);">
+                  <span v-for="(node, idx) in libraryChain" :key="node.id">
+                    <span v-if="idx"> → </span>{{ node.version_label || node.version_year }}<span v-if="node.status === 'obsolete'"> (作废)</span><span v-if="node.is_latest"> (⭐默认最新)</span>
+                  </span>
+                  <button v-if="libraryRevisionId" class="page-badge ml-2" @click="loadHistoryItem(libraryRevisionId)">查看历史换版评估</button>
+                </div>
+                <div v-if="librarySelected" class="text-xs mt-1 flex flex-wrap gap-2">
+                  <a class="page-badge" target="_blank" rel="noopener" :href="'https://www.iso.org/search.html?q=' + encodeURIComponent(librarySelected.standard_code || '')">ISO 查新</a>
+                  <a class="page-badge" target="_blank" rel="noopener" href="https://std.samr.gov.cn/">国家标准平台</a>
+                  <a class="page-badge" target="_blank" rel="noopener" :href="'https://www.astm.org/search/result?q=' + encodeURIComponent(librarySelected.standard_code || '')">ASTM 查新</a>
+                </div>
               </div>
               <div v-if="librarySelected" class="flex flex-wrap gap-2">
                 <button class="btn btn--secondary btn--sm" @click="makeLibraryLatest(librarySelected)">设为默认最新版</button>
@@ -2295,7 +2314,13 @@
             </div>
             <div v-if="libraryClauses.length" class="max-h-[320px] overflow-auto space-y-2">
               <article v-for="cl in libraryClauses" :key="cl.id" class="rounded-lg border px-3 py-2" style="border-color: var(--border-subtle);">
-                <div class="text-xs font-medium">{{ cl.clause_no }} {{ cl.clause_title }}</div>
+                <div class="text-xs font-medium flex items-center gap-2">
+                  <span>{{ cl.clause_no }} {{ cl.clause_title }}</span>
+                  <button class="page-badge" @click="openClauseNote(cl)">{{ cl.lab_note ? '已有实战批注' : '实战批注' }}</button>
+                </div>
+                <div v-if="cl.lab_note" class="text-xs mt-1 rounded px-2 py-1" style="background: var(--accent-soft);">
+                  实验室内部实战备注：设备 {{ cl.lab_note.equipment_code || '—' }}；夹具 {{ cl.lab_note.fixture_tip || '—' }}；Fail {{ cl.lab_note.fail_points || '—' }}；评审 {{ cl.lab_note.audit_note || '—' }}
+                </div>
                 <button v-if="librarySelected && librarySelected.file_ext === 'pdf' && cl.page_start" class="page-badge mt-1" @click="openLibraryPage(librarySelected, cl.page_start)">P.{{ cl.page_start }}</button>
                 <p class="text-xs mt-1 whitespace-pre-wrap" style="color: var(--text-secondary);">{{ cl.content.slice(0, 360) }}</p>
               </article>
@@ -2308,6 +2333,10 @@
                 <input type="checkbox" v-model="libraryAggregate" />
                 穿透模式 / 聚合卡片
               </label>
+            </div>
+            <div v-if="libraryLabNotes.length" class="text-xs rounded-lg px-3 py-2" style="background: var(--accent-soft);">
+              <div class="font-semibold">实验室内部实战备注</div>
+              <div v-for="note in libraryLabNotes" :key="note.id">设备 {{ note.equipment_code || '—' }}；夹具 {{ note.fixture_tip || '—' }}；Fail {{ note.fail_points || '—' }}；评审 {{ note.audit_note || '—' }}</div>
             </div>
             <div v-if="libraryMissing.length" class="text-xs rounded-lg px-3 py-2" style="background: var(--diff-mod-bg); color: var(--diff-mod-text);">
               ⚠️ 库内缺失以下引用标准，请核对原件或补传入库：{{ libraryMissing.join(', ') }}
@@ -2594,6 +2623,49 @@
       </div>
     </div>
 
+    <div v-if="clauseNote" class="modal-backdrop" @click.self="clauseNote = null">
+      <div class="modal-panel p-4 space-y-3" role="dialog" aria-modal="true" aria-label="实战批注">
+        <div class="text-sm font-semibold">实战批注 {{ clauseNote.clause_no }}</div>
+        <label class="block text-xs">设备编号 <input v-model="clauseNote.equipment_code" class="field-input w-full mt-1 mono" placeholder="HG22-3" /></label>
+        <label class="block text-xs">夹具要点 <textarea v-model="clauseNote.fixture_tip" rows="2" class="field-input w-full mt-1 h-auto"></textarea></label>
+        <label class="block text-xs">常见 Fail <textarea v-model="clauseNote.fail_points" rows="2" class="field-input w-full mt-1 h-auto"></textarea></label>
+        <label class="block text-xs">评审备注 <textarea v-model="clauseNote.audit_note" rows="2" class="field-input w-full mt-1 h-auto"></textarea></label>
+        <div class="flex justify-end gap-2">
+          <button class="btn btn--secondary" @click="removeClauseNote">删除</button>
+          <button class="btn btn--secondary" @click="clauseNote = null">取消</button>
+          <button class="btn btn--primary" @click="saveClauseNote">保存</button>
+        </div>
+      </div>
+    </div>
+
+    <div v-if="showConverter" class="modal-backdrop" @click.self="showConverter = false">
+      <div class="modal-panel p-4 space-y-3" role="dialog" aria-modal="true" aria-label="单位换算">
+        <div class="text-sm font-semibold">单位换算</div>
+        <label class="block text-xs">类别
+          <select v-model="converterKind" class="field-input w-full mt-1" @change="convertUnits('left')">
+            <option value="force">力 N / lbf / kgf</option>
+            <option value="torque">扭矩 N·m / ft-lb / in-lb</option>
+            <option value="length">长度 mm / in</option>
+            <option value="speed">速度 km/h / mph / m/s</option>
+            <option value="mass">质量 kg / lb</option>
+          </select>
+        </label>
+        <div class="grid grid-cols-2 gap-2">
+          <label class="text-xs">{{ converterLeftLabel }}
+            <input v-model="converterLeft" class="field-input w-full mt-1 mono tabular-nums" @input="convertUnits('left')" />
+          </label>
+          <label class="text-xs">{{ converterRightLabel }}
+            <input v-model="converterRight" class="field-input w-full mt-1 mono tabular-nums" @input="convertUnits('right')" />
+          </label>
+        </div>
+        <div class="flex justify-end gap-2">
+          <div class="text-xs mono tabular-nums" style="color: var(--text-secondary);">{{ converterExtra }}</div>
+          <button class="btn btn--secondary" @click="copyConverter">复制</button>
+          <button class="btn btn--primary" @click="showConverter = false">关闭</button>
+        </div>
+      </div>
+    </div>
+
     <div v-if="librarySearchOpen" class="modal-backdrop" @click.self="librarySearchOpen = false">
       <div class="modal-panel p-4 space-y-3" style="max-width: 720px;" role="dialog" aria-modal="true" aria-label="标准库搜索">
         <input ref="librarySearchInput" v-model="libraryQuery" class="field-input w-full" placeholder="搜条款号或关键词，如 20957-1 5.7 / 制动距离" @input="runLibrarySearch" />
@@ -2618,6 +2690,18 @@
         <label class="block text-xs">版本 <input v-model="libraryMeta.version_label" class="field-input w-full mt-1 mono" /></label>
         <label class="block text-xs">年份 <input v-model.number="libraryMeta.version_year" type="number" class="field-input w-full mt-1 mono" /></label>
         <label class="block text-xs">标题 <input v-model="libraryMeta.title" class="field-input w-full mt-1" /></label>
+        <label class="block text-xs">替代的旧版文档 ID <input v-model="libraryMeta.supersedes_doc_id" class="field-input w-full mt-1 mono" /></label>
+        <label class="block text-xs">Datasheet <input v-model="libraryMeta.datasheet_ref" class="field-input w-full mt-1 mono" /></label>
+        <label class="block text-xs">报告模板状态
+          <select v-model="libraryMeta.report_template_status" class="field-input w-full mt-1">
+            <option value="">未填写</option>
+            <option>已入库</option>
+            <option>待制作</option>
+            <option>不适用</option>
+          </select>
+        </label>
+        <label class="block text-xs">SOP <input v-model="libraryMeta.sop_ref" class="field-input w-full mt-1 mono" /></label>
+        <label class="block text-xs">上次查新 <input v-model="libraryMeta.last_checked_at" class="field-input w-full mt-1 mono" placeholder="YYYY-MM-DD" /></label>
         <div class="flex justify-end gap-2">
           <button class="btn btn--secondary" @click="libraryMeta = null">取消</button>
           <button class="btn btn--primary" @click="saveLibraryMeta">保存</button>

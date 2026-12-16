@@ -12,8 +12,15 @@ from pydantic import BaseModel, Field
 
 from app.db import LIBRARY_DIR, get_api_config, get_comparison
 from app.library_service import (
+    apply_strictness_payload,
     build_aggregate_card,
     compare_documents,
+    delete_clause_note,
+    export_snapshot,
+    import_snapshot,
+    save_clause_note,
+    suggest_revision_comparison,
+    version_chain,
     delete_document,
     get_document,
     ingest_file,
@@ -25,7 +32,7 @@ from app.library_service import (
     set_latest,
     update_document,
 )
-from app.llm import LLMConfigError, stream_chat
+from app.llm import LLMConfigError, complete_chat, parse_json_object, stream_chat
 
 router = APIRouter(prefix="/api/library", tags=["library"])
 
@@ -39,6 +46,20 @@ class LibraryUpdate(BaseModel):
     title: str | None = None
     status: str | None = None
     tags: list[str] | None = None
+    datasheet_ref: str | None = None
+    report_template_status: str | None = None
+    sop_ref: str | None = None
+    last_checked_at: str | None = None
+    revision_comparison_id: str | None = None
+    supersedes_doc_id: str | None = None
+
+
+class ClauseNoteBody(BaseModel):
+    clause_id: int
+    equipment_code: str = ""
+    fixture_tip: str = ""
+    fail_points: str = ""
+    audit_note: str = ""
 
 
 class AskRequest(BaseModel):
@@ -132,6 +153,51 @@ def library_delete(doc_id: str):
     return {"ok": True, "id": doc_id}
 
 
+@router.get("/documents/{doc_id}/chain")
+def library_chain(doc_id: str):
+    try:
+        doc = get_document(doc_id)
+    except KeyError:
+        raise HTTPException(status_code=404, detail="标准库中没有这份文档") from None
+    linked = doc.get("revision_comparison_id") or suggest_revision_comparison(doc["standard_code"])
+    return {"items": version_chain(doc_id), "revision_comparison_id": linked}
+
+
+@router.post("/documents/{doc_id}/notes")
+def library_save_note(doc_id: str, body: ClauseNoteBody):
+    try:
+        return save_clause_note(doc_id, body.clause_id, body.model_dump())
+    except KeyError:
+        raise HTTPException(status_code=404, detail="没有这条条款") from None
+
+
+@router.delete("/documents/{doc_id}/notes/{clause_id}")
+def library_delete_note(doc_id: str, clause_id: int):
+    return {"ok": delete_clause_note(doc_id, clause_id)}
+
+
+@router.post("/snapshot/export")
+def library_export_snapshot(full: bool = False):
+    payload = export_snapshot(full=full)
+    name = "library-full.zip" if full else "library-light.zip"
+    return Response(
+        content=payload,
+        media_type="application/zip",
+        headers={"Content-Disposition": f'attachment; filename="{name}"'},
+    )
+
+
+@router.post("/snapshot/import")
+async def library_import_snapshot(file: UploadFile = File(...)):
+    blob = await file.read()
+    try:
+        return import_snapshot(blob)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"快照无法导入：{str(exc)[:160]}") from exc
+
+
 @router.get("/documents/{doc_id}/clauses")
 def library_clauses(doc_id: str):
     try:
@@ -194,13 +260,38 @@ def archive_comparison(comparison_id: str, side: str = "both"):
 
 
 @router.post("/compare")
-def library_compare(body: CompareRequest):
+async def library_compare(body: CompareRequest):
     try:
-        return compare_documents(body.doc_ids, body.query)
+        matrix = compare_documents(body.doc_ids, body.query)
     except KeyError:
         raise HTTPException(status_code=404, detail="有选中的文档不在标准库中") from None
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    cfg = get_api_config()
+    if cfg.get("base_url") and cfg.get("model"):
+        try:
+            raw = await complete_chat(
+                cfg["base_url"],
+                cfg["api_key"],
+                cfg["model"],
+                [
+                    {
+                        "role": "system",
+                        "content": (
+                            "你只输出 JSON。字段 strictness_direction 只能是 "
+                            "higher_is_stricter、lower_is_stricter 或 non_comparable。"
+                            "制动距离、变形、间隙、偏差是越小越严；载荷、力值、循环次数、扭矩是越大越严。"
+                            "方向不明时必须用 non_comparable，并在 reason 中说明需要核对上下限。"
+                            "另给 reason 字符串。不要编造材料里没有的数值。"
+                        ),
+                    },
+                    {"role": "user", "content": json.dumps(matrix, ensure_ascii=False)[:6000]},
+                ],
+            )
+            matrix = apply_strictness_payload(matrix, parse_json_object(raw))
+        except Exception:
+            pass
+    return matrix
 
 
 @router.post("/compare/export")
@@ -284,10 +375,12 @@ async def library_ask(body: AskRequest):
     card = build_aggregate_card(bundle) if body.aggregate else None
 
     async def events():
+        notes = [hit.get("lab_note") for hit in bundle["hits"] if hit.get("lab_note")]
         yield _sse({
             "type": "meta",
             "missing_standards": bundle.get("missing_standards") or [],
             "aggregate": card,
+            "lab_notes": notes,
             "latest_only": bundle["latest_only"],
         })
         citations = [
