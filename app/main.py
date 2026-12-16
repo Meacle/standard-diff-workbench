@@ -28,6 +28,7 @@ from fastapi.staticfiles import StaticFiles
 from openpyxl.utils.exceptions import InvalidFileException
 from pydantic import BaseModel, Field
 
+from app.ai_jobs import cancel_job, stream_triage
 from app.db import (
     BASE_DIR,
     UPLOADS_DIR,
@@ -46,7 +47,9 @@ from app.doc_diff_engine import run_standard_doc_diff
 from app.doc_parser import inspect_standard_document
 from app.excel_exporter import export_diff_report_bytes, export_doc_diff_report_bytes
 from app.excel_parser import inspect_workbook, match_sheets, parse_sheet_table
-from app.llm import LLMConfigError, fetch_models, stream_interpret_diff
+from app.llm import DEEPSEEK_PRESET, LLMConfigError, fetch_models, stream_interpret_diff
+from app import updater
+from app.word_report import build_word_report_bytes
 
 STATIC_DIR = BASE_DIR / "static"
 ALLOWED_EXTS = {".xlsx", ".xlsm"}
@@ -67,9 +70,19 @@ def _open_browser_later(url: str) -> None:
     threading.Thread(target=_worker, daemon=True).start()
 
 
+def _silent_update_check() -> None:
+    time.sleep(2)
+    try:
+        if updater.get_config().get("auto_check", True):
+            updater.check_update()
+    except Exception:
+        return
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     init_db()
+    threading.Thread(target=_silent_update_check, daemon=True).start()
     open_url = os.environ.get("OPEN_BROWSER", "").strip()
     if open_url:
         _open_browser_later(open_url)
@@ -78,7 +91,7 @@ async def lifespan(_app: FastAPI):
 
 app = FastAPI(
     title="沃尔玛 Protocol 标准换版差异对比工作台",
-    version="1.0.0",
+    version="2.1.0",
     lifespan=lifespan,
 )
 
@@ -179,6 +192,9 @@ class DocCompareRequest(BaseModel):
     ignore_whitespace: bool = True
     ignore_newlines: bool = True
     renumber_threshold: float = Field(default=0.68, ge=0.40, le=0.95)
+    ignore_standard_years: bool = True
+    ignore_layout_noise: bool = True
+    frequency_filter: bool = True
 
 
 class RecompareRequest(BaseModel):
@@ -193,6 +209,9 @@ class RecompareRequest(BaseModel):
     footer_ratio: float | None = Field(default=None, ge=0.0, le=0.25)
     skip_toc: bool | None = None
     renumber_threshold: float | None = Field(default=None, ge=0.40, le=0.95)
+    ignore_standard_years: bool | None = None
+    ignore_layout_noise: bool | None = None
+    frequency_filter: bool | None = None
 
 
 class ReviewUpdateRequest(BaseModel):
@@ -212,6 +231,16 @@ class FetchModelsRequest(BaseModel):
     api_key: str = ""
 
 
+class TriageRequest(BaseModel):
+    retry_failed_only: bool = False
+
+
+class UpdateConfigRequest(BaseModel):
+    repo: str | None = None
+    branch: str | None = None
+    auto_check: bool | None = None
+
+
 # ---------------- Core Routes ----------------
 
 @app.get("/")
@@ -224,7 +253,7 @@ def serve_index():
 
 @app.get("/api/health")
 def health_check():
-    return {"ok": True, "port": 8001}
+    return {"ok": True, "port": 8001, "version": updater.get_version()}
 
 
 @app.post("/api/inspect")
@@ -373,6 +402,7 @@ async def inspect_standard_docs(
     header_ratio: float = 0.08,
     footer_ratio: float = 0.08,
     skip_toc: bool = True,
+    frequency_filter: bool = True,
 ):
     old_name = _validate_doc_filename(old_file.filename, "旧版标准（Baseline）")
     new_name = _validate_doc_filename(new_file.filename, "新版标准（Target）")
@@ -402,6 +432,7 @@ async def inspect_standard_docs(
             header_ratio=header_ratio,
             footer_ratio=footer_ratio,
             skip_toc=skip_toc,
+            frequency_filter=frequency_filter,
         )
         new_info = inspect_standard_document(
             new_path,
@@ -409,6 +440,7 @@ async def inspect_standard_docs(
             header_ratio=header_ratio,
             footer_ratio=footer_ratio,
             skip_toc=skip_toc,
+            frequency_filter=frequency_filter,
         )
         old_info["filename"] = old_name
         new_info["filename"] = new_name
@@ -455,6 +487,9 @@ def compare_standard_docs(req: DocCompareRequest):
             ignore_whitespace=req.ignore_whitespace,
             ignore_newlines=req.ignore_newlines,
             renumber_threshold=req.renumber_threshold,
+            ignore_standard_years=req.ignore_standard_years,
+            ignore_layout_noise=req.ignore_layout_noise,
+            frequency_filter=req.frequency_filter,
         )
     except DOC_READ_ERRORS as exc:
         raise HTTPException(status_code=400, detail=f"标准文档条款比对失败：{str(exc)[:160]}") from exc
@@ -477,6 +512,9 @@ def compare_standard_docs(req: DocCompareRequest):
         "ignore_whitespace": req.ignore_whitespace,
         "ignore_newlines": req.ignore_newlines,
         "renumber_threshold": req.renumber_threshold,
+        "ignore_standard_years": req.ignore_standard_years,
+        "ignore_layout_noise": req.ignore_layout_noise,
+        "frequency_filter": req.frequency_filter,
     }
     save_comparison(
         old_filename=meta["old_filename"],
@@ -512,6 +550,9 @@ def recompare_saved(comparison_id: str, req: RecompareRequest):
         f_r = req.footer_ratio if req.footer_ratio is not None else old_opts.get("footer_ratio", 0.08)
         s_toc = req.skip_toc if req.skip_toc is not None else old_opts.get("skip_toc", True)
         r_thr = req.renumber_threshold if req.renumber_threshold is not None else old_opts.get("renumber_threshold", 0.68)
+        ignore_years = req.ignore_standard_years if req.ignore_standard_years is not None else old_opts.get("ignore_standard_years", True)
+        ignore_layout = req.ignore_layout_noise if req.ignore_layout_noise is not None else old_opts.get("ignore_layout_noise", True)
+        freq_filter = req.frequency_filter if req.frequency_filter is not None else old_opts.get("frequency_filter", True)
         try:
             summary, result = run_standard_doc_diff(
                 old_file_path=old_path,
@@ -523,6 +564,9 @@ def recompare_saved(comparison_id: str, req: RecompareRequest):
                 ignore_whitespace=req.ignore_whitespace,
                 ignore_newlines=req.ignore_newlines,
                 renumber_threshold=r_thr,
+                ignore_standard_years=ignore_years,
+                ignore_layout_noise=ignore_layout,
+                frequency_filter=freq_filter,
             )
         except DOC_READ_ERRORS as exc:
             raise HTTPException(status_code=400, detail=f"标准文档重新比对失败：{str(exc)[:160]}") from exc
@@ -534,7 +578,13 @@ def recompare_saved(comparison_id: str, req: RecompareRequest):
             "ignore_whitespace": req.ignore_whitespace,
             "ignore_newlines": req.ignore_newlines,
             "renumber_threshold": r_thr,
+            "ignore_standard_years": ignore_years,
+            "ignore_layout_noise": ignore_layout,
+            "frequency_filter": freq_filter,
         }
+        preserved = (comp.get("result") or {}).get("ai_assessment")
+        if preserved:
+            result["ai_assessment"] = preserved
         update_comparison_result(comparison_id, options=options, summary=summary, result=result)
         return get_comparison(comparison_id)
 
@@ -762,3 +812,122 @@ async def interpret_diff_row_stream(comparison_id: str, row_uid: str):
             "X-Accel-Buffering": "no",
         },
     )
+
+
+def _require_ai_config() -> dict[str, Any]:
+    cfg = get_api_config()
+    if not cfg.get("base_url") or not cfg.get("model"):
+        raise HTTPException(
+            status_code=400,
+            detail="尚未配置 AI 接口：请先点击右上角【API 设置】填写 Base URL 与模型名称（不配置完全不影响核心对比与导出功能）",
+        )
+    return cfg
+
+
+@app.get("/api/settings/api/presets")
+def api_presets():
+    return {"presets": [DEEPSEEK_PRESET]}
+
+
+@app.post("/api/comparisons/{comparison_id}/ai-triage")
+async def triage_comparison(comparison_id: str, req: TriageRequest):
+    comp = get_comparison(comparison_id)
+    if comp is None:
+        raise HTTPException(status_code=404, detail="未找到对比记录")
+    cfg = _require_ai_config()
+
+    async def event_generator():
+        try:
+            async for frame in stream_triage(
+                comp,
+                base_url=cfg["base_url"],
+                api_key=cfg["api_key"],
+                model=cfg["model"],
+                retry_failed_only=req.retry_failed_only,
+            ):
+                yield frame
+        except Exception as exc:
+            yield f"data: {json.dumps({'type': 'error', 'message': f'AI 分级中断：{str(exc)[:160]}'}, ensure_ascii=False)}\n\n"
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+@app.post("/api/comparisons/{comparison_id}/ai-triage/cancel")
+def cancel_triage(comparison_id: str, job_id: str):
+    if get_comparison(comparison_id) is None:
+        raise HTTPException(status_code=404, detail="未找到对比记录")
+    return {"ok": cancel_job(job_id), "job_id": job_id}
+
+
+@app.get("/api/comparisons/{comparison_id}/export-docx")
+def export_comparison_word(comparison_id: str):
+    comp = get_comparison(comparison_id)
+    if comp is None:
+        raise HTTPException(status_code=404, detail="未找到对比记录，无法导出 Word 报告")
+    try:
+        payload, filename = build_word_report_bytes(comp)
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Word 报告生成失败：{str(exc)[:160]}") from exc
+    quoted = quote(filename, safe="")
+    return Response(
+        content=payload,
+        media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        headers={"Content-Disposition": f"attachment; filename=\"revision_ai_report.docx\"; filename*=UTF-8''{quoted}"},
+    )
+
+
+@app.get("/api/comparisons/{comparison_id}/pdf-page")
+def render_pdf_page(comparison_id: str, side: str, page: int, zoom: float = 1.6):
+    if side not in {"old", "new"}:
+        raise HTTPException(status_code=400, detail="side 只能是 old 或 new")
+    if page < 1 or page > 5000:
+        raise HTTPException(status_code=400, detail="页码超出范围")
+    zoom = min(3.0, max(0.6, float(zoom)))
+    comp = get_comparison(comparison_id)
+    if comp is None or (comp.get("mode") or "") != "doc":
+        raise HTTPException(status_code=404, detail="未找到标准文档对比记录")
+    path = Path(comp.get("old_file_path") if side == "old" else comp.get("new_file_path") or "")
+    if path.suffix.lower() != ".pdf" or not path.is_file():
+        raise HTTPException(status_code=400, detail="该侧不是可预览的 PDF 原件")
+    import pymupdf
+
+    document = pymupdf.open(str(path))
+    try:
+        if page > len(document):
+            raise HTTPException(status_code=400, detail=f"PDF 只有 {len(document)} 页")
+        pixmap = document[page - 1].get_pixmap(matrix=pymupdf.Matrix(zoom, zoom), alpha=False)
+        image = pixmap.tobytes("jpeg")
+    finally:
+        document.close()
+    return Response(content=image, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=300"})
+
+
+@app.get("/api/update/status")
+def update_status():
+    return updater.get_status()
+
+
+@app.post("/api/update/check")
+def update_check():
+    return updater.check_update()
+
+
+@app.put("/api/update/config")
+def update_config(req: UpdateConfigRequest):
+    try:
+        saved = updater.save_config(req.model_dump(exclude_none=True))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return saved
+
+
+@app.post("/api/update/apply")
+def update_apply():
+    try:
+        return updater.apply_update(spawn_restart=True)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)[:200]) from exc

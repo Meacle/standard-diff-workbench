@@ -198,6 +198,15 @@
 
           <button
             v-if="viewMode === 'diff' && activeComparison"
+            class="btn btn--secondary"
+            @click="exportWordReport(activeComparison.id)"
+            title="导出 Word 版换版解读报告"
+          >
+            <span>导出 Word 解读报告</span>
+          </button>
+
+          <button
+            v-if="viewMode === 'diff' && activeComparison"
             class="btn btn--primary"
             @click="exportComparison(activeComparison.id)"
           >
@@ -205,6 +214,10 @@
             <span>{{ appMode === 'doc' ? '导出差异确认表' : '导出高亮 Excel' }}</span>
           </button>
 
+          <button class="version-badge" @click="openUpdateModal" title="检查 GitHub 更新">
+            <span class="mono">v{{ updateStatus.current_version || '2.1.0' }}</span>
+            <span v-if="updateStatus.has_update" class="update-dot" aria-label="有新版本"></span>
+          </button>
           <button class="btn btn--secondary" :class="{ 'hidden sm:inline-flex': viewMode === 'welcome' }" @click="openApiModal" title="配置可选的 AI 变更解读接口">
             <span class="status-dot" aria-hidden="true" :style="apiSettings.configured ? 'color: var(--diff-add-text);' : 'color: var(--text-muted);'"></span>
             <span>API 设置</span>
@@ -1118,6 +1131,30 @@
       <!-- ===================== 模式 A 视图 2：Excel Protocol 交互式 Diff 工作台 ===================== -->
       <main v-else-if="appMode === 'excel' && viewMode === 'diff' && activeComparison" id="main-content" tabindex="-1" class="flex-1 px-6 py-6">
         <div class="max-w-[1440px] mx-auto space-y-5 stage-enter">
+          <section v-if="aiAssessment.overview && aiAssessment.overview.conclusion" class="glass-card p-4 space-y-3">
+            <div class="text-sm font-semibold" style="color: var(--text-primary);">标准换版核心变化总览</div>
+            <p class="text-sm leading-relaxed" style="color: var(--text-primary);">{{ aiAssessment.overview.scale }} · {{ aiAssessment.overview.conclusion }}</p>
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-2 text-xs" style="color: var(--text-secondary);">
+              <div>① 设备与夹具：{{ aiAssessment.overview.equipment || '—' }}</div>
+              <div>② 方法与限值：{{ aiAssessment.overview.method || '—' }}</div>
+              <div>③ Datasheet 与模板：{{ aiAssessment.overview.datasheet || '—' }}</div>
+              <div>④ 说明书与标签：{{ aiAssessment.overview.labeling || '—' }}</div>
+            </div>
+          </section>
+          <section class="glass-card px-4 py-3 space-y-2">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <span class="text-xs" style="color: var(--text-secondary);">{{ triage.message || 'AI 语义分级' }}</span>
+              <div class="flex items-center gap-2">
+                <button v-if="triage.running" class="btn btn--secondary btn--sm" @click="cancelTriage">立即中止</button>
+                <button v-if="!triage.running && triage.failedBatches.length" class="btn btn--secondary btn--sm" @click="runTriage(true)">仅重试失败批次</button>
+                <button v-if="!triage.running" class="btn btn--secondary btn--sm" @click="runTriage(false)">AI 批量分级</button>
+              </div>
+            </div>
+            <div v-if="triage.running" class="triage-track"><div class="triage-bar" :style="{ width: triagePercent + '%' }"></div></div>
+            <button v-if="noiseHiddenCount" class="text-xs underline" style="color: var(--text-muted);" @click="hideNoise = !hideNoise">
+              {{ hideNoise ? ('已自动过滤 ' + noiseHiddenCount + ' 条无关噪声（点击展开）') : ('正在显示 ' + noiseHiddenCount + ' 条噪声（点击隐藏）') }}
+            </button>
+          </section>
           <!-- 顶部 5 段式 KPI 统计卡片（Count-up 递增 + 点击直接筛选） -->
           <section class="kpi-grid" aria-label="变更统计概览">
             <button
@@ -1329,6 +1366,7 @@
                       <span class="status-dot" aria-hidden="true"></span>
                       <span>{{ statusText(row.status) }}</span>
                     </span>
+                    <span v-if="levelOf(row.row_uid)" class="level-pill" :class="'level-pill--' + levelOf(row.row_uid)">{{ levelLabel(row.row_uid) }}</span>
                   </div>
 
                   <!-- 行号坐标 -->
@@ -1827,6 +1865,32 @@
       <main v-else-if="appMode === 'doc' && viewMode === 'diff' && activeComparison" id="main-content" tabindex="-1" class="flex-1 px-6 py-6">
         <div class="max-w-[1480px] mx-auto space-y-5 stage-enter">
           <!-- 扫描件警告（若对比记录包含扫描件预警） -->
+          <section v-if="aiAssessment.overview && aiAssessment.overview.conclusion" class="glass-card p-4 space-y-3">
+            <div class="text-sm font-semibold" style="color: var(--text-primary);">标准换版核心变化总览</div>
+            <p class="text-sm leading-relaxed" style="color: var(--text-primary);">{{ aiAssessment.overview.scale }} · {{ aiAssessment.overview.conclusion }}</p>
+            <p v-if="(activeComparison.result || {}).new_foreword && (activeComparison.result || {}).new_foreword.main_changes" class="text-xs whitespace-pre-wrap" style="color: var(--text-secondary);">前言主要变化：{{ activeComparison.result.new_foreword.main_changes }}</p>
+            <p v-if="aiAssessment.overview.foreword_crosscheck" class="text-xs" style="color: var(--text-secondary);">前言交叉对照：{{ aiAssessment.overview.foreword_crosscheck }}</p>
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-2 text-xs" style="color: var(--text-secondary);">
+              <div>① 设备与夹具：{{ aiAssessment.overview.equipment || '—' }}</div>
+              <div>② 方法与限值：{{ aiAssessment.overview.method || '—' }}</div>
+              <div>③ Datasheet 与模板：{{ aiAssessment.overview.datasheet || '—' }}</div>
+              <div>④ 说明书与标签：{{ aiAssessment.overview.labeling || '—' }}</div>
+            </div>
+          </section>
+          <section class="glass-card px-4 py-3 space-y-2">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <span class="text-xs" style="color: var(--text-secondary);">{{ triage.message || '对全部变更做语义分级，并生成实验室四维总览' }}</span>
+              <div class="flex items-center gap-2">
+                <button v-if="triage.running" class="btn btn--secondary btn--sm" @click="cancelTriage">立即中止</button>
+                <button v-if="!triage.running && triage.failedBatches.length" class="btn btn--secondary btn--sm" @click="runTriage(true)">仅重试失败批次</button>
+                <button class="btn btn--primary btn--sm" :disabled="triage.running" @click="runTriage(false)">{{ triage.running ? '分析中…' : 'AI 批量分级' }}</button>
+              </div>
+            </div>
+            <div v-if="triage.running" class="triage-track"><div class="triage-bar" :style="{ width: triagePercent + '%' }"></div></div>
+            <button v-if="noiseHiddenCount" class="text-xs underline" style="color: var(--text-muted);" @click="hideNoise = !hideNoise">
+              {{ hideNoise ? ('已自动过滤 ' + noiseHiddenCount + ' 条无关噪声（点击展开）') : ('正在显示 ' + noiseHiddenCount + ' 条噪声（点击隐藏）') }}
+            </button>
+          </section>
           <div v-if="activeDocScanWarnings.length > 0" class="scan-warning-banner" role="alert">
             <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" class="flex-shrink-0 mt-0.5"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
             <div class="text-xs space-y-0.5">
@@ -2003,9 +2067,14 @@
                       {{ formatClauseCoord(cl) }}
                     </span>
 
-                    <span v-if="formatPageCoord(cl)" class="text-[11px] mono" style="color: var(--text-muted);">
-                      {{ formatPageCoord(cl) }}
-                    </span>
+                    <button
+                      v-if="formatPageCoord(cl)"
+                      type="button"
+                      class="page-badge"
+                      @click="openPdfDrawer(cl)"
+                    >{{ formatPageCoord(cl) }}</button>
+                    <span v-if="cl.figure_alert" class="level-pill level-pill--MINOR">{{ cl.figure_alert }}</span>
+                    <span v-if="levelOf(cl.row_uid)" class="level-pill" :class="'level-pill--' + levelOf(cl.row_uid)">{{ levelLabel(cl.row_uid) }}</span>
 
                     <h3 class="text-sm font-semibold break-words" style="color: var(--text-primary);">
                       <template v-if="cl.title_changed && cl.title_segments && cl.title_segments.length">
@@ -2039,8 +2108,14 @@
                   </div>
                 </div>
 
+                <div v-if="summaryOf(cl.row_uid)" class="px-4 py-3 text-sm leading-relaxed" style="background: var(--bg-surface); color: var(--text-primary);">
+                  {{ summaryOf(cl.row_uid) }}
+                  <button class="ml-2 text-xs underline" style="color: var(--text-muted);" @click="toggleRawDiff(cl.row_uid)">
+                    {{ rawDiffOpen[cl.row_uid] ? '收起原文对照' : '展开英文原文对照' }}
+                  </button>
+                </div>
                 <!-- 条款正文 Diff 展示（去嵌套平铺，双栏直接以发丝线分隔） -->
-                <div style="background: var(--bg-canvas);">
+                <div v-show="!summaryOf(cl.row_uid) || rawDiffOpen[cl.row_uid]" style="background: var(--bg-canvas);">
                   <!-- 双栏对照视图 -->
                   <div v-if="docDetailMode === 'side' && (cl.status === 'modified' || cl.status === 'renumbered')" class="grid grid-cols-1 md:grid-cols-2 divide-y md:divide-y-0 md:divide-x" style="border-color: var(--border-subtle);">
                     <div class="px-4 py-3.5">
@@ -2155,7 +2230,8 @@
         <div class="flex items-start justify-between">
           <div>
             <h3 id="api-modal-title" class="text-base font-semibold" style="color: var(--text-primary);">AI 变更解读 API 设置</h3>
-            <p class="text-xs mt-1" style="color: var(--text-secondary);">兼容 OpenAI 接口格式（如 DeepSeek、OpenAI、中转站或本地 Ollama）。不配置完全不影响核心对比与导出。</p>
+            <p class="text-xs mt-1" style="color: var(--text-secondary);">兼容 OpenAI 接口格式。DeepSeek 官方可一键填入，并拉取 deepseek-chat / deepseek-reasoner。</p>
+            <button type="button" class="btn btn--secondary btn--sm mt-3" @click="applyDeepseekPreset">DeepSeek 官方</button>
           </div>
           <button class="icon-btn" @click="closeApiModal" aria-label="关闭弹窗">
             <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
@@ -2318,6 +2394,18 @@
             <span class="text-xs">自动跳过目录页（Contents / 目录）</span>
           </label>
 
+          <label class="flex items-center gap-2.5 cursor-pointer" role="switch" :aria-checked="docReconfigForm.frequency_filter" tabindex="0" @click.prevent="docReconfigForm.frequency_filter = !docReconfigForm.frequency_filter" @keydown.space.prevent="docReconfigForm.frequency_filter = !docReconfigForm.frequency_filter" @keydown.enter.prevent="docReconfigForm.frequency_filter = !docReconfigForm.frequency_filter">
+            <span class="switch-track" :class="{ 'is-on': docReconfigForm.frequency_filter }"><span class="switch-knob"></span></span>
+            <span class="text-xs">剔除跨页重复页眉页脚与标准号水印</span>
+          </label>
+          <label class="flex items-center gap-2.5 cursor-pointer" role="switch" :aria-checked="docReconfigForm.ignore_standard_years" tabindex="0" @click.prevent="docReconfigForm.ignore_standard_years = !docReconfigForm.ignore_standard_years" @keydown.space.prevent="docReconfigForm.ignore_standard_years = !docReconfigForm.ignore_standard_years" @keydown.enter.prevent="docReconfigForm.ignore_standard_years = !docReconfigForm.ignore_standard_years">
+            <span class="switch-track" :class="{ 'is-on': docReconfigForm.ignore_standard_years }"><span class="switch-knob"></span></span>
+            <span class="text-xs">忽略纯标准年代号变更</span>
+          </label>
+          <label class="flex items-center gap-2.5 cursor-pointer" role="switch" :aria-checked="docReconfigForm.ignore_layout_noise" tabindex="0" @click.prevent="docReconfigForm.ignore_layout_noise = !docReconfigForm.ignore_layout_noise" @keydown.space.prevent="docReconfigForm.ignore_layout_noise = !docReconfigForm.ignore_layout_noise" @keydown.enter.prevent="docReconfigForm.ignore_layout_noise = !docReconfigForm.ignore_layout_noise">
+            <span class="switch-track" :class="{ 'is-on': docReconfigForm.ignore_layout_noise }"><span class="switch-knob"></span></span>
+            <span class="text-xs">忽略纯排版与标点噪声</span>
+          </label>
           <label class="flex items-center gap-2.5 cursor-pointer" role="switch" :aria-checked="docReconfigForm.ignore_whitespace" tabindex="0" @click.prevent="docReconfigForm.ignore_whitespace = !docReconfigForm.ignore_whitespace; docReconfigForm.ignore_newlines = docReconfigForm.ignore_whitespace" @keydown.space.prevent="docReconfigForm.ignore_whitespace = !docReconfigForm.ignore_whitespace; docReconfigForm.ignore_newlines = docReconfigForm.ignore_whitespace" @keydown.enter.prevent="docReconfigForm.ignore_whitespace = !docReconfigForm.ignore_whitespace; docReconfigForm.ignore_newlines = docReconfigForm.ignore_whitespace">
             <span class="switch-track" :class="{ 'is-on': docReconfigForm.ignore_whitespace }"><span class="switch-knob"></span></span>
             <span class="text-xs">忽略排版空格与纯换行符差异</span>
@@ -2353,6 +2441,58 @@
           <button class="btn btn--danger" :disabled="deletingHistory" @click="confirmDeleteHistory">
             {{ deletingHistory ? '正在删除…' : '删除记录' }}
           </button>
+        </div>
+      </div>
+    </div>
+
+    <aside v-if="pdfDrawer.open" class="pdf-drawer" role="dialog" aria-modal="true" aria-label="原版 PDF 双屏对照">
+      <div class="pdf-drawer-head">
+        <strong>原版 PDF 对照</strong>
+        <div class="flex items-center gap-2">
+          <button class="btn btn--secondary btn--sm" @click="pdfDrawer.zoom = Math.max(0.6, pdfDrawer.zoom - 0.2)">缩小</button>
+          <button class="btn btn--secondary btn--sm" @click="pdfDrawer.zoom = Math.min(2.4, pdfDrawer.zoom + 0.2)">放大</button>
+          <button class="icon-btn" @click="pdfDrawer.open = false" aria-label="关闭对照">×</button>
+        </div>
+      </div>
+      <div class="pdf-drawer-grid">
+        <section>
+          <div class="pdf-drawer-nav">
+            <span>旧版 P.{{ pdfDrawer.oldPage || '—' }}</span>
+            <button class="btn btn--secondary btn--sm" @click="stepPdf('old', -1)">上一页</button>
+            <button class="btn btn--secondary btn--sm" @click="stepPdf('old', 1)">下一页</button>
+          </div>
+          <img v-if="pdfDrawer.oldUrl" :src="pdfDrawer.oldUrl" :style="{ width: (pdfDrawer.zoom * 100) + '%' }" alt="旧版 PDF 当前页" />
+          <p v-else class="text-xs p-4" style="color: var(--text-muted);">旧版不是 PDF，或这一侧没有页码。</p>
+        </section>
+        <section>
+          <div class="pdf-drawer-nav">
+            <span>新版 P.{{ pdfDrawer.newPage || '—' }}</span>
+            <button class="btn btn--secondary btn--sm" @click="stepPdf('new', -1)">上一页</button>
+            <button class="btn btn--secondary btn--sm" @click="stepPdf('new', 1)">下一页</button>
+          </div>
+          <img v-if="pdfDrawer.newUrl" :src="pdfDrawer.newUrl" :style="{ width: (pdfDrawer.zoom * 100) + '%' }" alt="新版 PDF 当前页" />
+          <p v-else class="text-xs p-4" style="color: var(--text-muted);">新版不是 PDF，或这一侧没有页码。</p>
+        </section>
+      </div>
+    </aside>
+
+    <div v-if="showUpdateModal" class="modal-backdrop" @click.self="showUpdateModal = false">
+      <div class="modal-panel p-6 space-y-4" role="dialog" aria-modal="true" aria-labelledby="update-modal-title">
+        <h3 id="update-modal-title" class="text-base font-semibold" style="color: var(--text-primary);">GitHub 热更新</h3>
+        <p class="text-xs" style="color: var(--text-secondary);">当前 {{ updateStatus.current_version }} · 远端 {{ updateStatus.latest_version || '未检查' }}</p>
+        <label class="block text-xs" style="color: var(--text-secondary);">仓库 owner/repo
+          <input class="field-input w-full mt-1 mono" v-model="updateForm.repo" />
+        </label>
+        <label class="block text-xs" style="color: var(--text-secondary);">分支
+          <input class="field-input w-full mt-1 mono" v-model="updateForm.branch" />
+        </label>
+        <p v-if="updateStatus.error" class="text-xs" style="color: var(--diff-del-text);">{{ updateStatus.error }}</p>
+        <pre v-if="updateStatus.changelog" class="text-xs whitespace-pre-wrap max-h-40 overflow-auto" style="color: var(--text-secondary);">{{ updateStatus.changelog }}</pre>
+        <div class="flex justify-end gap-2">
+          <button class="btn btn--secondary" @click="showUpdateModal = false">关闭</button>
+          <button class="btn btn--secondary" @click="saveUpdateConfig">保存仓库</button>
+          <button class="btn btn--secondary" @click="checkUpdateNow">检查</button>
+          <button class="btn btn--primary" :disabled="updateApplying" @click="applyUpdateNow">{{ updateApplying ? '更新中…' : '下载并重启' }}</button>
         </div>
       </div>
     </div>

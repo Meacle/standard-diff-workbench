@@ -237,7 +237,26 @@
         skip_toc: true,
         ignore_whitespace: true,
         ignore_newlines: true,
+        ignore_standard_years: true,
+        ignore_layout_noise: true,
+        frequency_filter: true,
       });
+      const hideNoise = ref(true);
+      const rawDiffOpen = reactive({});
+      const triage = reactive({
+        running: false,
+        message: "",
+        current: 0,
+        total: 0,
+        jobId: "",
+        failedBatches: [],
+      });
+      const pdfDrawer = reactive({ open: false, oldPage: 0, newPage: 0, oldUrl: "", newUrl: "", zoom: 1.2 });
+      const updateStatus = reactive({ current_version: "2.1.0", latest_version: "", has_update: false, changelog: "", error: "", repo: "", branch: "main" });
+      const updateForm = reactive({ repo: "Meacle/standard-diff-workbench", branch: "main" });
+      const showUpdateModal = ref(false);
+      const updateApplying = ref(false);
+      let triageAbort = null;
       const docComparing = ref(false);
       const docCompareStepIndex = ref(0);
       const docCompareSteps = [
@@ -279,6 +298,9 @@
         skip_toc: true,
         ignore_whitespace: true,
         ignore_newlines: true,
+        ignore_standard_years: true,
+        ignore_layout_noise: true,
+        frequency_filter: true,
       });
 
       // Modal Refs, Focus Restore & Destructive Delete Confirmation
@@ -497,6 +519,7 @@
         const tgF = tagFilter.value;
 
         return sh.rows.filter((row) => {
+          if (hideNoise.value && levelOf(row.row_uid) === "NOISE") return false;
           if (stF === "changes" && row.status === "unchanged") return false;
           if (stF !== "changes" && stF !== "all" && row.status !== stF) return false;
 
@@ -570,6 +593,7 @@
         const q = docSearchQuery.value.trim().toLowerCase();
 
         return list.filter((cl) => {
+          if (hideNoise.value && levelOf(cl.row_uid) === "NOISE") return false;
           if (stF === "changes" && cl.status === "unchanged") return false;
           if (stF !== "changes" && stF !== "all" && cl.status !== stF) return false;
 
@@ -1521,6 +1545,7 @@
             header_ratio: String(docOptions.header_ratio),
             footer_ratio: String(docOptions.footer_ratio),
             skip_toc: docOptions.skip_toc ? "true" : "false",
+            frequency_filter: docOptions.frequency_filter ? "true" : "false",
           });
           const resp = await fetch(`/api/doc/inspect?${qs.toString()}`, { method: "POST", body: fd });
           const data = await resp.json();
@@ -1566,6 +1591,9 @@
             skip_toc: docOptions.skip_toc,
             ignore_whitespace: docOptions.ignore_whitespace,
             ignore_newlines: docOptions.ignore_newlines,
+            ignore_standard_years: docOptions.ignore_standard_years,
+            ignore_layout_noise: docOptions.ignore_layout_noise,
+            frequency_filter: docOptions.frequency_filter,
           };
           const [resp] = await Promise.all([
             fetch("/api/doc/compare", {
@@ -1681,6 +1709,9 @@
         docReconfigForm.skip_toc = opts.skip_toc !== false;
         docReconfigForm.ignore_whitespace = opts.ignore_whitespace !== false;
         docReconfigForm.ignore_newlines = opts.ignore_newlines !== false;
+        docReconfigForm.ignore_standard_years = opts.ignore_standard_years !== false;
+        docReconfigForm.ignore_layout_noise = opts.ignore_layout_noise !== false;
+        docReconfigForm.frequency_filter = opts.frequency_filter !== false;
         showDocReconfigModal.value = true;
         captureFocusAndMoveTo(docReconfigModalPanel);
       }
@@ -1706,6 +1737,9 @@
               skip_toc: docReconfigForm.skip_toc,
               ignore_whitespace: docReconfigForm.ignore_whitespace,
               ignore_newlines: docReconfigForm.ignore_newlines,
+              ignore_standard_years: docReconfigForm.ignore_standard_years,
+              ignore_layout_noise: docReconfigForm.ignore_layout_noise,
+              frequency_filter: docReconfigForm.frequency_filter,
             }),
           });
           const data = await resp.json();
@@ -2119,6 +2153,8 @@
         }
         window.addEventListener("resize", onWindowResize);
         window.addEventListener("keydown", onKeyDown);
+        refreshUpdateStatus();
+        setTimeout(refreshUpdateStatus, 2500);
       });
 
       onBeforeUnmount(() => {
@@ -2132,6 +2168,178 @@
         noteTimers.forEach((t) => clearTimeout(t));
         noteTimers.clear();
       });
+
+      function levelOf(uid) {
+        const items = (((activeComparison.value || {}).result || {}).ai_assessment || {}).items || {};
+        return (items[uid] && items[uid].level) || "";
+      }
+      function levelLabel(uid) {
+        const map = { SUBSTANTIVE: "实质性变更", MINOR: "一般调整", NOISE: "编辑噪声" };
+        return map[levelOf(uid)] || "";
+      }
+      function summaryOf(uid) {
+        const items = (((activeComparison.value || {}).result || {}).ai_assessment || {}).items || {};
+        return (items[uid] && items[uid].summary_cn) || "";
+      }
+      const aiAssessment = computed(() => ((activeComparison.value || {}).result || {}).ai_assessment || {});
+      const triagePercent = computed(() => {
+        if (!triage.total) return triage.running ? 8 : 0;
+        return Math.max(6, Math.round((triage.current / triage.total) * 100));
+      });
+      const noiseHiddenCount = computed(() => {
+        const items = aiAssessment.value.items || {};
+        return Object.values(items).filter((item) => item && item.level === "NOISE").length;
+      });
+      function toggleRawDiff(uid) { rawDiffOpen[uid] = !rawDiffOpen[uid]; }
+      function firstPage(value) {
+        const match = String(value || "").match(/(\d+)/);
+        return match ? Number(match[1]) : 0;
+      }
+      function pdfUrl(side, page) {
+        if (!activeComparison.value || !page) return "";
+        const meta = side === "old" ? (activeComparison.value.result || {}).old_meta : (activeComparison.value.result || {}).new_meta;
+        if (!meta || meta.file_type !== "pdf") return "";
+        return `/api/comparisons/${encodeURIComponent(activeComparison.value.id)}/pdf-page?side=${side}&page=${page}&zoom=1.6`;
+      }
+      function openPdfDrawer(cl) {
+        pdfDrawer.oldPage = firstPage(cl.old_page);
+        pdfDrawer.newPage = firstPage(cl.new_page);
+        pdfDrawer.oldUrl = pdfUrl("old", pdfDrawer.oldPage);
+        pdfDrawer.newUrl = pdfUrl("new", pdfDrawer.newPage);
+        pdfDrawer.open = true;
+      }
+      function stepPdf(side, delta) {
+        const key = side === "old" ? "oldPage" : "newPage";
+        const next = Math.max(1, (pdfDrawer[key] || 1) + delta);
+        pdfDrawer[key] = next;
+        if (side === "old") pdfDrawer.oldUrl = pdfUrl("old", next);
+        else pdfDrawer.newUrl = pdfUrl("new", next);
+      }
+      function applyDeepseekPreset() {
+        apiForm.base_url = "https://api.deepseek.com";
+        if (!apiForm.models.includes("deepseek-chat")) apiForm.models.unshift("deepseek-chat", "deepseek-reasoner");
+        if (!apiForm.model) apiForm.model = "deepseek-chat";
+      }
+      async function runTriage(retryFailed) {
+        if (!activeComparison.value) return;
+        triage.running = true;
+        triage.current = 0;
+        triage.total = 0;
+        triage.message = retryFailed ? "正在重试失败批次…" : "正在分批分析差异";
+        triageAbort = new AbortController();
+        try {
+          const resp = await fetch(`/api/comparisons/${encodeURIComponent(activeComparison.value.id)}/ai-triage`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ retry_failed_only: !!retryFailed }),
+            signal: triageAbort.signal,
+          });
+          if (!resp.ok) {
+            const errData = await resp.json().catch(() => ({}));
+            throw new Error(formatApiError(errData, "AI 分级失败"));
+          }
+          const reader = resp.body.getReader();
+          const decoder = new TextDecoder("utf-8");
+          let buffer = "";
+          while (true) {
+            const chunk = await reader.read();
+            if (chunk.done) break;
+            buffer += decoder.decode(chunk.value, { stream: true });
+            const frames = buffer.split("\n\n");
+            buffer = frames.pop() || "";
+            frames.forEach((frame) => {
+              const line = frame.trim();
+              if (!line.startsWith("data:")) return;
+              const evt = JSON.parse(line.slice(5).trim());
+              if (evt.type === "job") triage.jobId = evt.job_id || "";
+              if (evt.type === "progress") {
+                triage.current = evt.current || triage.current;
+                triage.total = evt.total || triage.total;
+                triage.message = evt.message || triage.message;
+              }
+              if (evt.type === "batch_error") {
+                if (!triage.failedBatches.includes(evt.batch)) triage.failedBatches.push(evt.batch);
+                triage.message = evt.message || triage.message;
+              }
+              if (evt.type === "done" || evt.type === "partial") {
+                if (!activeComparison.value.result) activeComparison.value.result = {};
+                activeComparison.value.result.ai_assessment = evt.assessment || {};
+                triage.failedBatches = (evt.assessment && evt.assessment.failed_batches) || [];
+                triage.message = evt.type === "done" ? "分级完成" : "已保留完成的批次";
+              }
+              if (evt.type === "aborted") triage.message = evt.message || "已中止";
+              if (evt.type === "error") throw new Error(evt.message || "AI 分级失败");
+            });
+          }
+        } catch (err) {
+          if (err.name !== "AbortError") showToast(err.message || "AI 分级失败", "error");
+        } finally {
+          triage.running = false;
+          triageAbort = null;
+        }
+      }
+      async function cancelTriage() {
+        if (triage.jobId && activeComparison.value) {
+          await fetch(`/api/comparisons/${encodeURIComponent(activeComparison.value.id)}/ai-triage/cancel?job_id=${encodeURIComponent(triage.jobId)}`, { method: "POST" });
+        }
+        if (triageAbort) triageAbort.abort();
+      }
+      function exportWordReport(id) {
+        window.location.href = `/api/comparisons/${encodeURIComponent(id)}/export-docx`;
+      }
+      async function refreshUpdateStatus() {
+        try {
+          const resp = await fetch("/api/update/status");
+          const data = await resp.json();
+          Object.assign(updateStatus, data);
+          if (data.repo) updateForm.repo = data.repo;
+          if (data.branch) updateForm.branch = data.branch;
+        } catch (err) {
+          updateStatus.error = "暂时无法读取更新状态";
+        }
+      }
+      function openUpdateModal() {
+        showUpdateModal.value = true;
+        refreshUpdateStatus();
+      }
+      async function saveUpdateConfig() {
+        const resp = await fetch("/api/update/config", {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ repo: updateForm.repo, branch: updateForm.branch }),
+        });
+        const data = await resp.json();
+        if (!resp.ok) {
+          showToast(formatApiError(data, "保存失败"), "error");
+          return;
+        }
+        showToast("更新仓库已保存");
+      }
+      async function checkUpdateNow() {
+        const resp = await fetch("/api/update/check", { method: "POST" });
+        Object.assign(updateStatus, await resp.json());
+      }
+      async function applyUpdateNow() {
+        updateApplying.value = true;
+        try {
+          const resp = await fetch("/api/update/apply", { method: "POST" });
+          const data = await resp.json();
+          if (!resp.ok) throw new Error(formatApiError(data, "更新失败"));
+          showToast("正在重启，页面将自动恢复");
+          const started = Date.now();
+          const timer = setInterval(async () => {
+            if (Date.now() - started > 90000) { clearInterval(timer); return; }
+            try {
+              const health = await fetch("/api/health", { cache: "no-store" });
+              if (health.ok) { clearInterval(timer); window.location.reload(); }
+            } catch (err) { /* restarting */ }
+          }, 1500);
+        } catch (err) {
+          showToast(err.message || "更新失败", "error");
+        } finally {
+          updateApplying.value = false;
+        }
+      }
 
       return {
         theme,
@@ -2318,6 +2526,31 @@
         fetchApiModels,
         saveApiSettings,
         runAiInterpret,
+        hideNoise,
+        rawDiffOpen,
+        triage,
+        pdfDrawer,
+        updateStatus,
+        updateForm,
+        showUpdateModal,
+        updateApplying,
+        aiAssessment,
+        triagePercent,
+        noiseHiddenCount,
+        levelOf,
+        levelLabel,
+        summaryOf,
+        toggleRawDiff,
+        openPdfDrawer,
+        stepPdf,
+        applyDeepseekPreset,
+        runTriage,
+        cancelTriage,
+        exportWordReport,
+        openUpdateModal,
+        saveUpdateConfig,
+        checkUpdateNow,
+        applyUpdateNow,
       };
     },
   }).mount("#app");

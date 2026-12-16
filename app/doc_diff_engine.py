@@ -6,7 +6,12 @@ from pathlib import Path
 from typing import Any
 
 from app.diff_engine import TOKEN_RE, build_token_diff, normalize_cell
-from app.doc_parser import parse_standard_document
+from app.doc_parser import (
+    normalize_layout_noise,
+    parse_standard_document,
+    punctuation_fold,
+    strip_standard_years,
+)
 
 
 def _semantic_tokens(text: str) -> list[str]:
@@ -52,18 +57,61 @@ def _clause_similarity(
     return combined, title_sim, content_sim, any_contents
 
 
+def _prepare_compare_text(
+    text: str,
+    ignore_whitespace: bool,
+    ignore_newlines: bool,
+    ignore_standard_years: bool,
+    ignore_layout_noise: bool,
+) -> str:
+    prepared = normalize_cell(text, ignore_whitespace, ignore_newlines)
+    if ignore_layout_noise:
+        prepared = normalize_layout_noise(prepared)
+    if ignore_standard_years:
+        prepared = strip_standard_years(prepared)
+    return prepared
+
+
+def _same_after_noise(left: str, right: str, ignore_layout_noise: bool) -> bool:
+    if left == right:
+        return True
+    if ignore_layout_noise and punctuation_fold(left) == punctuation_fold(right):
+        return True
+    return False
+
+
+def _figure_alert(old_raw: dict[str, Any] | None, new_raw: dict[str, Any] | None) -> str:
+    old_raw = old_raw or {}
+    new_raw = new_raw or {}
+    old_titles = list(old_raw.get("figure_titles") or [])
+    new_titles = list(new_raw.get("figure_titles") or [])
+    old_images = int(old_raw.get("image_count") or 0)
+    new_images = int(new_raw.get("image_count") or 0)
+    if old_titles == new_titles and old_images == new_images:
+        return ""
+    if not (old_titles or new_titles or old_images or new_images):
+        return ""
+    return "🖼️ 含图示变更"
+
+
 def diff_clause_lists(
     old_clauses: list[dict[str, Any]],
     new_clauses: list[dict[str, Any]],
     ignore_whitespace: bool = True,
     ignore_newlines: bool = True,
     renumber_threshold: float = 0.68,
+    ignore_standard_years: bool = True,
+    ignore_layout_noise: bool = True,
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """Align Old and New standard clause lists across 3 stages (+ Stage 2b in-place rewrite fallback)."""
     old_norm = []
     for i, c in enumerate(old_clauses):
-        t_cmp = normalize_cell(c.get("title", ""), ignore_whitespace, ignore_newlines)
-        c_cmp = normalize_cell(c.get("content", ""), ignore_whitespace, ignore_newlines)
+        t_cmp = _prepare_compare_text(
+            c.get("title", ""), ignore_whitespace, ignore_newlines, ignore_standard_years, ignore_layout_noise
+        )
+        c_cmp = _prepare_compare_text(
+            c.get("content", ""), ignore_whitespace, ignore_newlines, ignore_standard_years, ignore_layout_noise
+        )
         t_low = t_cmp.lower()
         c_low = c_cmp.lower()
         old_norm.append(
@@ -82,8 +130,12 @@ def diff_clause_lists(
 
     new_norm = []
     for i, c in enumerate(new_clauses):
-        t_cmp = normalize_cell(c.get("title", ""), ignore_whitespace, ignore_newlines)
-        c_cmp = normalize_cell(c.get("content", ""), ignore_whitespace, ignore_newlines)
+        t_cmp = _prepare_compare_text(
+            c.get("title", ""), ignore_whitespace, ignore_newlines, ignore_standard_years, ignore_layout_noise
+        )
+        c_cmp = _prepare_compare_text(
+            c.get("content", ""), ignore_whitespace, ignore_newlines, ignore_standard_years, ignore_layout_noise
+        )
         t_low = t_cmp.lower()
         c_low = c_cmp.lower()
         new_norm.append(
@@ -182,8 +234,9 @@ def diff_clause_lists(
         o_raw = o_item["raw"]
         n_raw = n_item["raw"]
 
-        title_changed = o_item["title_cmp"] != n_item["title_cmp"]
-        content_changed = o_item["content_cmp"] != n_item["content_cmp"]
+        title_changed = not _same_after_noise(o_item["title_cmp"], n_item["title_cmp"], ignore_layout_noise)
+        content_changed = not _same_after_noise(o_item["content_cmp"], n_item["content_cmp"], ignore_layout_noise)
+        figure_alert = _figure_alert(o_raw, n_raw)
         any_text_changed = title_changed or content_changed
 
         if match_type == "renumbered":
@@ -214,6 +267,11 @@ def diff_clause_lists(
             "new_page": n_raw.get("page_range", "—"),
             "title_segments": build_token_diff(o_raw.get("title", ""), n_raw.get("title", "")) if title_changed else [],
             "content_segments": build_token_diff(o_raw.get("content", ""), n_raw.get("content", "")) if content_changed else [],
+            "figure_alert": figure_alert,
+            "old_figure_titles": list(o_raw.get("figure_titles") or []),
+            "new_figure_titles": list(n_raw.get("figure_titles") or []),
+            "old_image_count": int(o_raw.get("image_count") or 0),
+            "new_image_count": int(n_raw.get("image_count") or 0),
         }
         sort_key = (ni, 0, oi, ni)
         ordered_items.append((sort_key, item_obj))
@@ -242,6 +300,11 @@ def diff_clause_lists(
             "new_page": n_raw.get("page_range", "—"),
             "title_segments": [],
             "content_segments": [],
+            "figure_alert": _figure_alert(None, n_raw),
+            "old_figure_titles": [],
+            "new_figure_titles": list(n_raw.get("figure_titles") or []),
+            "old_image_count": 0,
+            "new_image_count": int(n_raw.get("image_count") or 0),
         }
         ordered_items.append(((ni, 0, -1, ni), item_obj))
 
@@ -276,6 +339,11 @@ def diff_clause_lists(
             "new_page": "—",
             "title_segments": [],
             "content_segments": [],
+            "figure_alert": _figure_alert(o_raw, None),
+            "old_figure_titles": list(o_raw.get("figure_titles") or []),
+            "new_figure_titles": [],
+            "old_image_count": int(o_raw.get("image_count") or 0),
+            "new_image_count": 0,
         }
         ordered_items.append(((anchor_new_idx, 1, oi, -1), item_obj))
 
@@ -310,6 +378,9 @@ def run_standard_doc_diff(
     ignore_whitespace: bool = True,
     ignore_newlines: bool = True,
     renumber_threshold: float = 0.68,
+    ignore_standard_years: bool = True,
+    ignore_layout_noise: bool = True,
+    frequency_filter: bool = True,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Parse two standard documents (.pdf / .docx) and run 3-stage clause alignment."""
     old_doc = parse_standard_document(
@@ -318,6 +389,7 @@ def run_standard_doc_diff(
         header_ratio=header_ratio,
         footer_ratio=footer_ratio,
         skip_toc=skip_toc,
+        frequency_filter=frequency_filter,
     )
     new_doc = parse_standard_document(
         new_file_path,
@@ -325,6 +397,7 @@ def run_standard_doc_diff(
         header_ratio=header_ratio,
         footer_ratio=footer_ratio,
         skip_toc=skip_toc,
+        frequency_filter=frequency_filter,
     )
 
     stats, clauses_diff = diff_clause_lists(
@@ -333,6 +406,8 @@ def run_standard_doc_diff(
         ignore_whitespace=ignore_whitespace,
         ignore_newlines=ignore_newlines,
         renumber_threshold=renumber_threshold,
+        ignore_standard_years=ignore_standard_years,
+        ignore_layout_noise=ignore_layout_noise,
     )
 
     summary = {**stats}
@@ -344,6 +419,11 @@ def run_standard_doc_diff(
         "skip_toc": skip_toc,
         "ignore_whitespace": ignore_whitespace,
         "ignore_newlines": ignore_newlines,
+        "ignore_standard_years": ignore_standard_years,
+        "ignore_layout_noise": ignore_layout_noise,
+        "frequency_filter": frequency_filter,
+        "old_foreword": old_doc.get("foreword") or {},
+        "new_foreword": new_doc.get("foreword") or {},
         "old_meta": {
             "file_type": old_doc["file_type"],
             "page_count": old_doc["page_count"],

@@ -2495,3 +2495,91 @@ p {
     display: none;
   }
 }
+
+.version-badge {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-raised);
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+.update-dot {
+  width: 8px;
+  height: 8px;
+  margin-left: 6px;
+  border-radius: 999px;
+  background: #e74c3c;
+  box-shadow: 0 0 0 0 rgba(231, 76, 60, 0.7);
+  animation: update-pulse 1.6s infinite;
+}
+@keyframes update-pulse {
+  70% { box-shadow: 0 0 0 8px rgba(231, 76, 60, 0); }
+  100% { box-shadow: 0 0 0 0 rgba(231, 76, 60, 0); }
+}
+.triage-track {
+  height: 6px;
+  border-radius: 999px;
+  background: var(--bg-raised);
+  overflow: hidden;
+}
+.triage-bar {
+  height: 100%;
+  background: var(--accent);
+  transition: width 0.25s ease;
+}
+.level-pill, .page-badge {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 999px;
+  padding: 1px 8px;
+  font-size: 11px;
+  border: 1px solid var(--border-subtle);
+}
+.page-badge {
+  font-family: var(--font-mono, ui-monospace, monospace);
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+.level-pill--SUBSTANTIVE { background: #fadbd8; color: #7b241c; }
+.level-pill--MINOR { background: #fcf3cf; color: #7d6608; }
+.level-pill--NOISE { background: var(--bg-raised); color: var(--text-muted); }
+.pdf-drawer {
+  position: fixed;
+  top: 0;
+  right: 0;
+  z-index: 40;
+  width: min(980px, 100vw);
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-surface);
+  border-left: 1px solid var(--border-subtle);
+  box-shadow: -16px 0 40px rgba(0, 0, 0, 0.18);
+}
+.pdf-drawer-head, .pdf-drawer-nav {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+.pdf-drawer-grid {
+  flex: 1;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  min-height: 0;
+}
+.pdf-drawer-grid section {
+  overflow: auto;
+  border-right: 1px solid var(--border-subtle);
+}
+.pdf-drawer-grid img {
+  display: block;
+  max-width: none;
+}

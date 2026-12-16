@@ -135,6 +135,29 @@ def save_comparison(
     return cid
 
 
+def merge_ai_assessment(
+    comparison_id: str,
+    assessment: dict[str, Any],
+    db_path: Path | None = None,
+) -> bool:
+    """Store the AI overview and per-row levels inside the saved comparison."""
+    now = _now_iso()
+    with _connect(db_path) as conn:
+        row = conn.execute(
+            "SELECT result_json FROM comparisons WHERE id = ?",
+            (comparison_id,),
+        ).fetchone()
+        if row is None:
+            return False
+        result = json.loads(row["result_json"] or "{}")
+        result["ai_assessment"] = assessment
+        cur = conn.execute(
+            "UPDATE comparisons SET result_json = ?, updated_at = ? WHERE id = ?",
+            (json.dumps(result, ensure_ascii=False), now, comparison_id),
+        )
+        return cur.rowcount > 0
+
+
 def update_comparison_result(
     comparison_id: str,
     options: dict[str, Any],

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections import Counter
+import math
 from pathlib import Path
 import re
 from typing import Any
@@ -80,6 +81,166 @@ UNIT_START_EN_RE = re.compile(
 UNIT_START_ZH_SYM_RE = re.compile(
     r"^(?:千牛|牛|毫米|厘米|微米|纳米|米|千克|公斤|毫克|克|毫秒|秒|分钟|小时|次|个|台|件|套|年|月|日|版|的|中|不|应|±|≤|≥|<|>|=|×|÷|/|\+|-)"
 )
+
+
+FIGURE_TITLE_RE = re.compile(
+    r"(?i)(?:\bfigure\s+[A-Z]?\d+(?:\.\d+)*\b|图\s*[A-Z]?\d+(?:\.\d+)*)"
+)
+MAIN_CHANGES_RE = re.compile(
+    r"(main\s+changes[\s\S]{0,80}?previous\s+edition|与前一?版相比的主要[\s\S]{0,40}|主要技术变化|主要变化如下)",
+    re.IGNORECASE,
+)
+STD_YEAR_RE = re.compile(
+    r"((?:ISO|IEC|EN|ASTM|GB/?T|GB|BS|DIN|ANSI|JIS|AS/NZS|UL|CFR)\s*[A-Z0-9][\w./\-]*?)"
+    r"\s*[:：—–\-]\s*((?:19|20)\d{2})\b",
+    re.IGNORECASE,
+)
+
+
+def generalize_margin_line(text: str) -> str:
+    """Collapse whitespace and replace every digit with # so page numbers and years match."""
+    s = re.sub(r"\s+", " ", str(text or "")).strip()
+    if not s or len(s) > 160:
+        return ""
+    return re.sub(r"\d", "#", s)
+
+
+def _is_frequency_candidate(generalized: str, original: str) -> bool:
+    """Running headers need some letters. Lone '#' or '1200 N' must not qualify."""
+    if not generalized or len(generalized) > 160:
+        return False
+    letters = re.findall(r"[A-Za-z\u4e00-\u9fff]", generalized)
+    if len(letters) < 4:
+        return False
+    if _match_clause_heading(re.sub(r"\s+", " ", original).strip()) is not None:
+        return False
+    return True
+
+
+def frequency_noise_keys(per_page_keys: list[set[str]], page_count: int) -> set[str]:
+    """Keys seen on at least 30% of pages, and on at least two pages."""
+    if page_count <= 0:
+        return set()
+    freq: Counter[str] = Counter()
+    for keys in per_page_keys:
+        for key in keys:
+            freq[key] += 1
+    threshold = max(2, math.ceil(page_count * 0.30))
+    return {key for key, count in freq.items() if count >= threshold}
+
+
+def strip_standard_years(text: str) -> str:
+    """Drop the year suffix of a standard citation so 2015 vs 2023 is not a content change."""
+    return STD_YEAR_RE.sub(r"\1", str(text or ""))
+
+
+def normalize_layout_noise(text: str) -> str:
+    """Join hyphenated line breaks and collapse blank-line noise. Display text stays untouched."""
+    s = str(text or "").replace("\r\n", "\n").replace("\r", "\n")
+    s = re.sub(r"-\n\s*", "", s)
+    s = re.sub(r"[ \t]+\n", "\n", s)
+    s = re.sub(r"\n{3,}", "\n\n", s)
+    return s.strip()
+
+
+def punctuation_fold(text: str) -> str:
+    return re.sub(
+        r"[\s\u3000.,;:!?，。；：！？、·•\-—–~'\"“”‘’()（）\[\]【】/\\]+",
+        "",
+        str(text or ""),
+    )
+
+
+def extract_figure_titles(*parts: str) -> list[str]:
+    found: list[str] = []
+    seen: set[str] = set()
+    for part in parts:
+        for match in FIGURE_TITLE_RE.finditer(str(part or "")):
+            label = re.sub(r"\s+", " ", match.group(0)).strip()
+            key = label.lower()
+            if key not in seen:
+                seen.add(key)
+                found.append(label)
+    return found
+
+
+def extract_foreword(clauses: list[dict[str, Any]]) -> dict[str, Any]:
+    """Pull the Foreword / 前言 block, including the official 'main changes' paragraph."""
+    empty = {"present": False, "clause_id": "", "title": "", "text": "", "main_changes": ""}
+    for clause in clauses:
+        cid = str(clause.get("clause_id") or "").strip()
+        title = str(clause.get("title") or "").strip()
+        if cid.lower() not in {"foreword", "前言"} and title.lower() not in {"foreword", "前言"}:
+            continue
+        text = str(clause.get("content") or "").strip()
+        main = ""
+        matched = MAIN_CHANGES_RE.search(text)
+        if matched:
+            main = text[matched.start():].strip()
+            if len(main) > 1800:
+                main = main[:1800].rstrip() + "…"
+        return {
+            "present": True,
+            "clause_id": cid or title,
+            "title": title or cid,
+            "text": text,
+            "main_changes": main,
+        }
+    return empty
+
+
+def _attach_figures(clauses: list[dict[str, Any]], page_images: dict[int, int] | None = None) -> None:
+    page_images = page_images or {}
+    for clause in clauses:
+        clause["figure_titles"] = extract_figure_titles(clause.get("title") or "", clause.get("content") or "")
+        start = clause.get("page_start")
+        end = clause.get("page_end") or start
+        if page_images and start:
+            clause["image_count"] = sum(int(page_images.get(p, 0)) for p in range(int(start), int(end) + 1))
+        else:
+            clause["image_count"] = int(clause.get("image_count") or 0)
+
+
+def _table_lines_and_rects(page) -> tuple[list[tuple[float, list[str]]], list[Any]]:
+    """Return (y0, pipe-rows) and bboxes for real multi-cell tables. Empty when none."""
+    try:
+        found = page.find_tables()
+    except Exception:
+        return [], []
+    tables = getattr(found, "tables", None) or []
+    groups: list[tuple[float, list[str]]] = []
+    rects: list[Any] = []
+    for table in tables:
+        try:
+            data = table.extract() or []
+            bbox = table.bbox
+        except Exception:
+            continue
+        lines: list[str] = []
+        for row in data:
+            cells = [re.sub(r"\s+", " ", str(cell or "")).strip() for cell in (row or [])]
+            if sum(1 for cell in cells if cell) < 2:
+                continue
+            lines.append("| " + " | ".join(cells) + " |")
+        if len(lines) < 2:
+            continue
+        groups.append((float(bbox[1]), lines))
+        rects.append(pymupdf.Rect(bbox))
+    return groups, rects
+
+
+def _block_inside_table(block: tuple, rects: list[Any]) -> bool:
+    if not rects or len(block) < 4:
+        return False
+    block_rect = pymupdf.Rect(block[:4])
+    area = block_rect.get_area()
+    if area <= 0:
+        return False
+    for table_rect in rects:
+        overlap = block_rect & table_rect
+        if overlap.get_area() >= 0.45 * area:
+            return True
+    return False
 
 
 def _normalize_clause_id(cid: str) -> str:
@@ -232,6 +393,7 @@ def chunk_into_clauses(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 "page_start": p_start,
                 "page_end": p_end,
                 "page_range": _format_page_range(p_start, p_end),
+                "image_count": int(current.get("images") or 0),
             }
         )
         current = None
@@ -275,6 +437,7 @@ def chunk_into_clauses(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 "level": level,
                 "lines": [],
                 "pages": [page] if page else [],
+                "images": int(item.get("images") or 0),
             }
         else:
             if current is None:
@@ -283,6 +446,7 @@ def chunk_into_clauses(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
                     preamble_pages.append(page)
             else:
                 current["lines"].append(text)
+                current["images"] = int(current.get("images") or 0) + int(item.get("images") or 0)
                 if page:
                     current["pages"].append(page)
 
@@ -336,6 +500,7 @@ def _parse_pdf(
     header_ratio: float = 0.08,
     footer_ratio: float = 0.08,
     skip_toc: bool = True,
+    frequency_filter: bool = True,
 ) -> dict[str, Any]:
     try:
         doc = pymupdf.open(str(file_path))
@@ -357,10 +522,35 @@ def _parse_pdf(
         # Each page stores list of (line_text, is_margin_block)
         raw_page_items: list[tuple[int, list[tuple[str, bool]]]] = []
 
+        page_image_counts: dict[int, int] = {}
+        band_keys_per_page: list[set[str]] = []
         for idx in range(page_count):
             page = doc[idx]
             page_num = idx + 1
             rect = page.rect
+            try:
+                page_image_counts[page_num] = len(page.get_images() or [])
+            except Exception:
+                page_image_counts[page_num] = 0
+
+            band_keys: set[str] = set()
+            try:
+                full_blocks = page.get_text("blocks") or []
+            except Exception:
+                full_blocks = []
+            top_band = rect.height * 0.15
+            bot_band = rect.height * 0.85
+            for blk in full_blocks:
+                if len(blk) < 5:
+                    continue
+                y0, y1 = float(blk[1]), float(blk[3])
+                if y0 >= top_band and y1 <= bot_band:
+                    continue
+                for raw_ln in str(blk[4] or "").splitlines():
+                    gen = generalize_margin_line(raw_ln)
+                    if gen and _is_frequency_candidate(gen, raw_ln):
+                        band_keys.add(gen)
+            band_keys_per_page.append(band_keys)
 
             full_text = page.get_text("text") or ""
             total_non_ws_chars += len(re.sub(r"\s+", "", full_text))
@@ -371,7 +561,9 @@ def _parse_pdf(
                 rect.width,
                 rect.height * (1.0 - f_ratio),
             )
+            table_groups, table_rects = _table_lines_and_rects(page)
             blocks = _order_pdf_blocks(page.get_text("blocks", clip=clip) or [], rect.width)
+            blocks = [blk for blk in blocks if not _block_inside_table(blk, table_rects)]
             items_on_page: list[tuple[str, bool]] = []
             top_margin_y = rect.height * 0.13
             bot_margin_y = rect.height * 0.87
@@ -383,7 +575,12 @@ def _parse_pdf(
                     cleaned = ln.strip()
                     if cleaned:
                         items_on_page.append((cleaned, is_margin))
+            for _y0, lines in sorted(table_groups, key=lambda item: item[0]):
+                for line in lines:
+                    items_on_page.append((line, False))
             raw_page_items.append((page_num, items_on_page))
+
+        noise_keys = frequency_noise_keys(band_keys_per_page, page_count) if frequency_filter else set()
 
         avg_chars = round(total_non_ws_chars / max(1, page_count), 1)
         is_scanned = avg_chars < SCAN_AVG_CHARS_THRESHOLD
@@ -431,6 +628,13 @@ def _parse_pdf(
                     continue
                 if is_margin and norm_ln in repeated_noise:
                     continue
+                generalized = generalize_margin_line(norm_ln)
+                if (
+                    generalized
+                    and generalized in noise_keys
+                    and _match_clause_heading(norm_ln) is None
+                ):
+                    continue
                 if BOILERPLATE_RE.search(norm_ln):
                     continue
                 # CRITICAL: Only strip isolated page numbers / Roman page numbers when in page margin bands!
@@ -440,6 +644,7 @@ def _parse_pdf(
                 entries.append({"text": norm_ln, "page": page_num, "is_heading": False, "heading_level": 0})
 
         clauses = chunk_into_clauses(entries)
+        _attach_figures(clauses, page_image_counts)
         return {
             "filename": file_path.name,
             "file_type": "pdf",
@@ -450,6 +655,8 @@ def _parse_pdf(
             "skipped_toc_pages": skipped_toc_pages,
             "clause_count": len(clauses),
             "clauses": clauses,
+            "foreword": extract_foreword(clauses),
+            "dropped_header_keys": sorted(noise_keys),
         }
     finally:
         doc.close()
@@ -528,7 +735,14 @@ def _parse_docx(
 
             h_level = _extract_heading_level(style_name)
             is_heading = h_level > 0 or style_low.startswith("heading") or "标题" in style_name
-            entries.append({"text": text, "page": current_page, "is_heading": is_heading, "heading_level": h_level})
+            image_hits = child.xml.count(":blip")
+            entries.append({
+                "text": text,
+                "page": current_page,
+                "is_heading": is_heading,
+                "heading_level": h_level,
+                "images": image_hits,
+            })
 
         elif isinstance(child, CT_Tbl):
             in_toc_block = False
@@ -538,6 +752,7 @@ def _parse_docx(
                 entries.append({"text": row_line, "page": current_page, "is_heading": False, "heading_level": 0})
 
     clauses = chunk_into_clauses(entries)
+    _attach_figures(clauses, None)
     return {
         "filename": file_path.name,
         "file_type": "docx",
@@ -548,6 +763,8 @@ def _parse_docx(
         "skipped_toc_pages": [],
         "clause_count": len(clauses),
         "clauses": clauses,
+        "foreword": extract_foreword(clauses),
+        "dropped_header_keys": [],
     }
 
 
@@ -557,6 +774,7 @@ def parse_standard_document(
     header_ratio: float = 0.08,
     footer_ratio: float = 0.08,
     skip_toc: bool = True,
+    frequency_filter: bool = True,
 ) -> dict[str, Any]:
     """Parse an ISO / GB / ASTM standard document (.pdf or .docx) into structured clauses."""
     fp = Path(file_path)
@@ -568,6 +786,7 @@ def parse_standard_document(
             header_ratio=header_ratio,
             footer_ratio=footer_ratio,
             skip_toc=skip_toc,
+            frequency_filter=frequency_filter,
         )
     if ext == ".docx":
         return _parse_docx(fp, skip_toc=skip_toc)
@@ -580,6 +799,7 @@ def inspect_standard_document(
     header_ratio: float = 0.08,
     footer_ratio: float = 0.08,
     skip_toc: bool = True,
+    frequency_filter: bool = True,
 ) -> dict[str, Any]:
     """Inspect a standard document and return metadata + preview of detected clauses."""
     parsed = parse_standard_document(
@@ -588,6 +808,7 @@ def inspect_standard_document(
         header_ratio=header_ratio,
         footer_ratio=footer_ratio,
         skip_toc=skip_toc,
+        frequency_filter=frequency_filter,
     )
     return {
         "filename": parsed["filename"],

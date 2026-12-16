@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 import json
+import re
 from typing import Any
 
 import httpx
@@ -196,15 +197,15 @@ async def stream_interpret_diff(
     user_prompt = _format_doc_user_prompt(row_context) if mode == "doc" else _format_user_prompt(row_context)
 
     url = f"{url_base}/chat/completions"
-    body = {
-        "model": model_id,
-        "temperature": 0.2,
-        "stream": True,
-        "messages": [
+    body = build_chat_body(
+        model_id,
+        [
             {"role": "system", "content": sys_prompt},
             {"role": "user", "content": user_prompt},
         ],
-    }
+        stream=True,
+        temperature=0.2,
+    )
 
     client_kwargs: dict[str, Any] = {"timeout": httpx.Timeout(connect=15.0, read=120.0, write=15.0, pool=15.0)}
     if transport is not None:
@@ -223,7 +224,8 @@ async def stream_interpret_diff(
                     data = json.loads(raw)
                     if isinstance(data, dict) and data.get("error"):
                         raise LLMConfigError(translate_http_error(400, raw))
-                    content = (((data.get("choices") or [{}])[0]).get("message") or {}).get("content") or ""
+                    message = ((data.get("choices") or [{}])[0]).get("message") or {}
+                    content = message_visible_text(message)
                     if content:
                         yield content
                     return
@@ -245,10 +247,205 @@ async def stream_interpret_diff(
                     if not choices:
                         continue
                     delta = choices[0].get("delta") or choices[0].get("message") or {}
-                    text_part = delta.get("content")
+                    text_part = message_visible_text(delta)
                     if text_part:
                         yield text_part
     except LLMConfigError:
         raise
     except httpx.HTTPError as exc:
         raise LLMConfigError(translate_http_error(exc)) from exc
+
+
+DEEPSEEK_PRESET = {
+    "id": "deepseek",
+    "label": "DeepSeek 官方",
+    "base_url": "https://api.deepseek.com",
+    "models": ["deepseek-chat", "deepseek-reasoner"],
+}
+
+TRIAGE_LEVELS = ("SUBSTANTIVE", "MINOR", "NOISE")
+
+TRIAGE_SYSTEM_PROMPT = """你是第三方检测实验室的标准换版技术负责人。请只根据用户给出的差异批次，为每一条差异输出严格 JSON，不要 Markdown。
+JSON 结构：{"items":[{"row_uid":"原样返回","level":"SUBSTANTIVE|MINOR|NOISE","summary_cn":"一句中文"}]}
+level 只能是：
+- SUBSTANTIVE：测试方法、力值/尺寸/周期限值、样品配置、合格判定，或新增/删除测试项。
+- MINOR：补充解释或范围说明微调，不改变核心测试严苛度。
+- NOISE：页眉页脚残留、标准年代号更新、拼写/语法/编号格式微调。
+summary_cn 必须说清旧版要求 vs 新版要求，以及加严、放宽或新增。不得编造原文没有的数值。"""
+
+OVERVIEW_SYSTEM_PROMPT = """你是第三方检测实验室的标准换版技术负责人。根据已经分级的变更摘要和官方前言，输出严格 JSON，不要 Markdown。
+JSON 结构：
+{"conclusion":"一句话定性","scale":"大改|局部加严|仅编辑性修订","direction":"核心变化方向",
+ "equipment":"设备与工装夹具影响","method":"测试方法与判定限值变化",
+ "datasheet":"原始记录与报告模板影响","labeling":"说明书与标签要求变化",
+ "foreword_crosscheck":"前言官方声明与正文实质修改是否一致，指出前言未提及的隐蔽变更"}
+不得编造输入中不存在的条款或数值。若信息不足，明确写“现有差异未显示”。"""
+
+
+def is_reasoner_model(model: str) -> bool:
+    name = str(model or "").strip().lower()
+    return "reasoner" in name or name.endswith("-r1") or "/r1" in name
+
+
+def message_visible_text(message: dict[str, Any] | None) -> str:
+    """Use the answer text. Ignore DeepSeek R1 reasoning_content so it is not parsed as the answer."""
+    if not isinstance(message, dict):
+        return ""
+    content = message.get("content")
+    if isinstance(content, list):
+        parts = []
+        for block in content:
+            if isinstance(block, dict):
+                parts.append(str(block.get("text") or ""))
+            else:
+                parts.append(str(block or ""))
+        content = "".join(parts)
+    text = str(content or "").strip()
+    if text:
+        return text
+    return ""
+
+
+def build_chat_body(
+    model: str,
+    messages: list[dict[str, str]],
+    stream: bool = False,
+    temperature: float | None = 0.1,
+) -> dict[str, Any]:
+    """Reasoner models reject temperature and response_format. Chat models keep a low temperature."""
+    body: dict[str, Any] = {
+        "model": str(model or "").strip(),
+        "stream": bool(stream),
+        "messages": messages,
+    }
+    if not is_reasoner_model(model) and temperature is not None:
+        body["temperature"] = temperature
+    return body
+
+
+def parse_json_object(text: str) -> dict[str, Any]:
+    raw = str(text or "").strip()
+    raw = re.sub(r"^```(?:json)?\s*", "", raw, flags=re.IGNORECASE)
+    raw = re.sub(r"\s*```$", "", raw)
+    start = raw.find("{")
+    end = raw.rfind("}")
+    if start < 0 or end <= start:
+        raise LLMConfigError("模型没有返回可解析的 JSON")
+    try:
+        data = json.loads(raw[start : end + 1])
+    except json.JSONDecodeError as exc:
+        raise LLMConfigError("模型返回的 JSON 无法解析") from exc
+    if not isinstance(data, dict):
+        raise LLMConfigError("模型返回的 JSON 不是对象")
+    return data
+
+
+def parse_triage_items(text: str) -> list[dict[str, str]]:
+    data = parse_json_object(text)
+    raw_items = data.get("items") or data.get("results") or []
+    if not isinstance(raw_items, list):
+        raise LLMConfigError("分级结果缺少 items 数组")
+    parsed: list[dict[str, str]] = []
+    for item in raw_items:
+        if not isinstance(item, dict):
+            continue
+        level = str(item.get("level") or "").strip().upper()
+        if level not in TRIAGE_LEVELS:
+            level = "MINOR"
+        parsed.append(
+            {
+                "row_uid": str(item.get("row_uid") or "").strip(),
+                "level": level,
+                "summary_cn": str(item.get("summary_cn") or "").strip(),
+            }
+        )
+    return parsed
+
+
+def parse_overview(text: str) -> dict[str, str]:
+    data = parse_json_object(text)
+    keys = (
+        "conclusion",
+        "scale",
+        "direction",
+        "equipment",
+        "method",
+        "datasheet",
+        "labeling",
+        "foreword_crosscheck",
+    )
+    overview = {key: str(data.get(key) or "").strip() for key in keys}
+    if overview["scale"] not in {"大改", "局部加严", "仅编辑性修订"}:
+        overview["scale"] = "局部加严" if overview["conclusion"] else "仅编辑性修订"
+    return overview
+
+
+def _clip(text: str, limit: int = 1200) -> str:
+    value = str(text or "").strip()
+    if len(value) <= limit:
+        return value or "（空）"
+    return value[:limit] + "…[已截断]"
+
+
+def format_triage_batch(mode: str, batch: list[dict[str, Any]]) -> str:
+    blocks = [f"比对模式：{'标准文档' if mode == 'doc' else 'Excel Protocol'}", ""]
+    for item in batch:
+        ctx = item.get("context") or {}
+        blocks.append(f"row_uid: {item.get('row_uid')}")
+        if mode == "doc":
+            blocks.append(
+                f"条款：旧 {ctx.get('old_clause_id') or '无'} / 新 {ctx.get('new_clause_id') or '无'} / {ctx.get('status')}"
+            )
+            blocks.append(f"旧标题：{_clip(ctx.get('old_title') or ctx.get('title') or '', 180)}")
+            blocks.append(f"新标题：{_clip(ctx.get('new_title') or ctx.get('title') or '', 180)}")
+            blocks.append(f"旧文：{_clip(ctx.get('old_content') or '')}")
+            blocks.append(f"新文：{_clip(ctx.get('new_content') or '')}")
+        else:
+            blocks.append(f"条目：{ctx.get('key_display') or ''} / {ctx.get('status')} / 表 {ctx.get('sheet') or ''}")
+            old_cells = ctx.get("old_cells") or {}
+            new_cells = ctx.get("new_cells") or {}
+            cols = ctx.get("changed_columns") or list(dict.fromkeys([*old_cells.keys(), *new_cells.keys()]))
+            for col in cols[:8]:
+                blocks.append(f"- {col} 旧：{_clip(old_cells.get(col, ''), 300)} 新：{_clip(new_cells.get(col, ''), 300)}")
+        blocks.append("")
+    return "\n".join(blocks)
+
+
+async def complete_chat(
+    base_url: str,
+    api_key: str,
+    model: str,
+    messages: list[dict[str, str]],
+    transport: httpx.AsyncBaseTransport | None = None,
+    temperature: float | None = 0.1,
+) -> str:
+    url_base = normalize_base_url(base_url)
+    model_id = str(model or "").strip()
+    if not url_base or not model_id:
+        raise LLMConfigError("尚未完成 API 配置：请先点击右上角【API 设置】填写 Base URL 并选择模型（核心对比功能不受影响）")
+    url = f"{url_base}/chat/completions"
+    body = build_chat_body(model_id, messages, stream=False, temperature=temperature)
+    client_kwargs: dict[str, Any] = {"timeout": httpx.Timeout(connect=15.0, read=180.0, write=20.0, pool=15.0)}
+    if transport is not None:
+        client_kwargs["transport"] = transport
+    try:
+        async with httpx.AsyncClient(**client_kwargs) as client:
+            resp = await client.post(url, headers=_build_headers(api_key), json=body)
+    except httpx.HTTPError as exc:
+        raise LLMConfigError(translate_http_error(exc)) from exc
+    if resp.status_code >= 400:
+        raise LLMConfigError(translate_http_error(resp.status_code, resp.text))
+    try:
+        data = resp.json()
+    except Exception as exc:
+        raise LLMConfigError("AI 返回的不是 JSON") from exc
+    if isinstance(data, dict) and data.get("error"):
+        raise LLMConfigError(translate_http_error(400, resp.text))
+    message = ((data.get("choices") or [{}])[0]).get("message") or {}
+    text = message_visible_text(message)
+    if not text:
+        # Reasoner may place the only JSON in reasoning_content when content is empty.
+        text = str(message.get("reasoning_content") or "").strip()
+    if not text:
+        raise LLMConfigError("AI 没有返回正文")
+    return text
