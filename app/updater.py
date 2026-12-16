@@ -247,7 +247,7 @@ def apply_update(base_dir: Path = BASE_DIR, spawn_restart: bool = True, zip_byte
         helper = base_dir / "restart_helper.bat"
         if helper.is_file():
             subprocess.Popen(
-                ["cmd.exe", "/c", "start", "", str(helper), str(os.getpid())],
+                ["cmd.exe", "/d", "/c", "start", "", str(helper), str(os.getpid())],
                 cwd=str(base_dir),
                 creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0),
                 close_fds=True,

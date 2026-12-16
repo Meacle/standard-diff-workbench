@@ -1,11 +1,17 @@
 @echo off
 chcp 65001 >nul
-setlocal EnableDelayedExpansion
-set "APP_DIR=%~dp0"
-if "%APP_DIR:~-1%"=="\" set "APP_DIR=%APP_DIR:~0,-1%"
-cd /d "%APP_DIR%"
-title Standard Diff Workbench - restart helper
+setlocal
+rem Paths may contain spaces and non-ASCII names. chcp runs first, and
+rem every path below is quoted. Commands use paths relative to this file
+rem so a GBK console does not have to re-parse the folder name.
+pushd "%~dp0."
+if errorlevel 1 (
+    echo [error] Cannot enter the script directory.
+    pause
+    exit /b 1
+)
 
+title Standard Diff Workbench - restart helper
 echo ==========================================================
 echo     Hot update restart (port 8001)
 echo ==========================================================
@@ -25,26 +31,28 @@ for /f "tokens=5" %%a in ('netstat -ano ^| findstr /r /c:"127.0.0.1:8001 .*LISTE
 )
 timeout /t 1 /nobreak >nul
 
-set "VPY=%APP_DIR%\venv\Scripts\python.exe"
-if exist "%VPY%" (
-    fc /b "%APP_DIR%\requirements.txt" "%APP_DIR%\venv\.installed_requirements" >nul 2>nul
+if exist "venv\Scripts\python.exe" (
+    fc /b "requirements.txt" "venv\.installed_requirements" >nul 2>nul
     if errorlevel 1 (
         echo [2/3] Installing requirements.txt
-        "%VPY%" -m pip install --disable-pip-version-check -q -r "%APP_DIR%\requirements.txt" -i https://pypi.tuna.tsinghua.edu.cn/simple
+        "venv\Scripts\python.exe" -m pip install --disable-pip-version-check -q -r "requirements.txt" -i https://pypi.tuna.tsinghua.edu.cn/simple
         if errorlevel 1 (
-            "%VPY%" -m pip install --disable-pip-version-check -q -r "%APP_DIR%\requirements.txt"
+            "venv\Scripts\python.exe" -m pip install --disable-pip-version-check -q -r "requirements.txt"
         )
-        copy /y "%APP_DIR%\requirements.txt" "%APP_DIR%\venv\.installed_requirements" >nul 2>nul
+        copy /y "requirements.txt" "venv\.installed_requirements" >nul 2>nul
     ) else (
         echo [2/3] Requirements unchanged
     )
 ) else (
     echo venv missing, starting start.bat
-    start "" "%APP_DIR%\start.bat"
+    start "" "%~dp0start.bat"
+    popd
     exit /b 0
 )
 
 echo [3/3] Starting http://127.0.0.1:8001
-"%VPY%" -m uvicorn app.main:app --host 127.0.0.1 --port 8001 --timeout-keep-alive 300 --log-level warning
+"venv\Scripts\python.exe" -m uvicorn app.main:app --host 127.0.0.1 --port 8001 --timeout-keep-alive 300 --log-level warning
+set "RC=%ERRORLEVEL%"
+popd
 pause
-exit /b 0
+exit /b %RC%
