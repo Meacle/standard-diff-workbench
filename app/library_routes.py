@@ -12,12 +12,15 @@ from pydantic import BaseModel, Field
 
 from app.db import LIBRARY_DIR, get_api_config, get_comparison
 from app.library_service import (
+    build_aggregate_card,
+    compare_documents,
     delete_document,
     get_document,
     ingest_file,
     list_clauses,
     list_documents,
-    retrieve_for_question,
+    penetrate_question,
+    reextract_references,
     search_library,
     set_latest,
     update_document,
@@ -41,6 +44,12 @@ class LibraryUpdate(BaseModel):
 class AskRequest(BaseModel):
     question: str = Field(min_length=1)
     history: list[dict[str, str]] = Field(default_factory=list)
+    aggregate: bool = True
+
+
+class CompareRequest(BaseModel):
+    doc_ids: list[str] = Field(min_length=2, max_length=4)
+    query: str = Field(min_length=1)
 
 
 def _sse(payload: dict) -> str:
@@ -95,6 +104,15 @@ def library_update(doc_id: str, body: LibraryUpdate):
         return update_document(doc_id, body.model_dump(exclude_unset=True))
     except KeyError:
         raise HTTPException(status_code=404, detail="标准库中没有这份文档") from None
+
+
+@router.post("/documents/{doc_id}/reextract")
+def library_reextract(doc_id: str):
+    try:
+        count = reextract_references(doc_id)
+    except KeyError:
+        raise HTTPException(status_code=404, detail="标准库中没有这份文档") from None
+    return {"ok": True, "clauses": count}
 
 
 @router.post("/documents/{doc_id}/make-latest")
@@ -175,6 +193,46 @@ def archive_comparison(comparison_id: str, side: str = "both"):
     return {"items": saved}
 
 
+@router.post("/compare")
+def library_compare(body: CompareRequest):
+    try:
+        return compare_documents(body.doc_ids, body.query)
+    except KeyError:
+        raise HTTPException(status_code=404, detail="有选中的文档不在标准库中") from None
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/compare/export")
+def library_compare_export(body: CompareRequest):
+    try:
+        matrix = compare_documents(body.doc_ids, body.query)
+    except KeyError:
+        raise HTTPException(status_code=404, detail="有选中的文档不在标准库中") from None
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    from openpyxl import Workbook
+
+    book = Workbook()
+    sheet = book.active
+    sheet.title = "横向对比"
+    headers = ["维度"] + [f"{col['standard_code']} {col['version_label']}".strip() for col in matrix["columns"]]
+    sheet.append(headers)
+    for row in matrix["rows"]:
+        sheet.append([row["dimension"]] + [row["cells"].get(col["doc_id"], "") for col in matrix["columns"]])
+    if matrix.get("worst_case"):
+        sheet.append(["最严苛", matrix["worst_case"].get("reason") or ""])
+    from io import BytesIO
+
+    buffer = BytesIO()
+    book.save(buffer)
+    return Response(
+        content=buffer.getvalue(),
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": "attachment; filename=\"library_compare.xlsx\""},
+    )
+
+
 def _ask_messages(question: str, history: list[dict[str, str]], bundle: dict) -> list[dict[str, str]]:
     evidence = []
     for hit in bundle["hits"]:
@@ -198,6 +256,13 @@ def _ask_messages(question: str, history: list[dict[str, str]], bundle: dict) ->
         system += " 材料含已作废版本。回答第一句必须写：注意：以下内容包含已作废版本，不能直接当作现行要求。"
     if bundle["latest_only"]:
         system += " 用户没有指定年份，材料只来自各标准的默认最新版。"
+    missing = bundle.get("missing_standards") or []
+    if missing:
+        joined = "、".join(missing)
+        system += (
+            f" 本地标准库缺失这些被引用的标准号：{joined}。"
+            "对它们只能写“本地标准库缺失该标准号”，禁止凭记忆编造力值、循环次数或判定限值。"
+        )
     messages = [{"role": "system", "content": system}]
     for turn in history[-6:]:
         role = turn.get("role")
@@ -215,9 +280,16 @@ def _ask_messages(question: str, history: list[dict[str, str]], bundle: dict) ->
 
 @router.post("/ask")
 async def library_ask(body: AskRequest):
-    bundle = retrieve_for_question(body.question)
+    bundle = penetrate_question(body.question)
+    card = build_aggregate_card(bundle) if body.aggregate else None
 
     async def events():
+        yield _sse({
+            "type": "meta",
+            "missing_standards": bundle.get("missing_standards") or [],
+            "aggregate": card,
+            "latest_only": bundle["latest_only"],
+        })
         citations = [
             {
                 "token": hit["citation"],

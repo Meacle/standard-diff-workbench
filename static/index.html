@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="page-type" content="software" />
   <meta name="site-kind" content="software" />
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%232563eb'/%3E%3C/svg%3E" />
   <title>全标准换版差异对比工作台 · Excel / ISO / GB / ASTM</title>
   <meta name="description" content="面向轻工产品测试工程师的 Excel Protocol 与 ISO/GB/ASTM 标准文档换版差异对比工作台。" />
   <script src="/static/vendor/tailwind.js"></script>
@@ -2241,6 +2242,135 @@
           </div>
         </div>
       </main>
+
+    <main v-if="appMode === 'library' && viewMode !== 'welcome'" id="main-content" tabindex="-1" class="flex-1 px-6 py-6">
+      <div class="max-w-[1480px] mx-auto grid grid-cols-1 lg:grid-cols-[280px_1fr] gap-4">
+        <aside class="glass-card p-3 space-y-3">
+          <div class="flex items-center justify-between gap-2">
+            <strong class="text-sm">标准族</strong>
+            <button class="btn btn--secondary btn--sm" @click="libraryFileInput.click()">入库</button>
+            <input ref="libraryFileInput" type="file" class="hidden" multiple accept=".pdf,.docx,.xlsx,.xlsm" @change="uploadLibraryFiles" />
+          </div>
+          <div v-if="!libraryFamilies.length" class="text-xs" style="color: var(--text-muted);">还没有文档。把 PDF、Word 或 Excel 拖到右侧，或点入库。</div>
+          <div v-for="family in libraryFamilies" :key="family.name" class="space-y-1">
+            <button class="text-xs font-semibold" style="color: var(--text-secondary);" @click="family.open = !family.open">{{ family.name }}</button>
+            <div v-show="family.open" class="space-y-1 pl-2">
+              <button
+                v-for="doc in family.docs"
+                :key="doc.id"
+                class="w-full text-left rounded-lg px-2 py-1.5 border"
+                :style="librarySelected && librarySelected.id === doc.id ? 'border-color: var(--accent); background: var(--accent-soft);' : 'border-color: var(--border-subtle);'"
+                @click="selectLibraryDoc(doc)"
+              >
+                <div class="text-xs" style="color: var(--text-primary);">{{ doc.standard_code || doc.title }}</div>
+                <div class="text-[11px] flex flex-wrap gap-1 mt-1">
+                  <span class="mono">{{ doc.version_label || '未标版本' }}</span>
+                  <span v-if="doc.is_latest">⭐ 默认最新</span>
+                  <span v-if="doc.status === 'active'">🟢 现行</span>
+                  <span v-else-if="doc.status === 'obsolete'">🔴 作废</span>
+                  <span v-else>草案</span>
+                  <span class="mono">{{ doc.clause_count }} 条</span>
+                  <label class="inline-flex items-center gap-1" @click.stop>
+                    <input type="checkbox" :checked="libraryCompareIds.indexOf(doc.id) >= 0" @change="toggleCompareDoc(doc.id)" />
+                    对比
+                  </label>
+                </div>
+              </button>
+            </div>
+          </div>
+        </aside>
+        <section class="space-y-4" @dragover.prevent @drop.prevent="onLibraryDrop">
+          <div class="glass-card p-4 space-y-3">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <div class="text-sm font-semibold">{{ librarySelected ? (librarySelected.standard_code || librarySelected.title) : '把标准或协议拖到这里' }}</div>
+                <div v-if="librarySelected" class="text-xs" style="color: var(--text-muted);">{{ librarySelected.source_filename }} · {{ librarySelected.clause_count }} 条</div>
+              </div>
+              <div v-if="librarySelected" class="flex flex-wrap gap-2">
+                <button class="btn btn--secondary btn--sm" @click="makeLibraryLatest(librarySelected)">设为默认最新版</button>
+                <button class="btn btn--secondary btn--sm" @click="cycleLibraryStatus(librarySelected)">改状态</button>
+                <button class="btn btn--secondary btn--sm" @click="openLibraryMeta(librarySelected)">编辑元数据</button>
+                <button class="btn btn--secondary btn--sm" @click="removeLibraryDoc(librarySelected)">删除</button>
+              </div>
+            </div>
+            <div v-if="libraryClauses.length" class="max-h-[320px] overflow-auto space-y-2">
+              <article v-for="cl in libraryClauses" :key="cl.id" class="rounded-lg border px-3 py-2" style="border-color: var(--border-subtle);">
+                <div class="text-xs font-medium">{{ cl.clause_no }} {{ cl.clause_title }}</div>
+                <button v-if="librarySelected && librarySelected.file_ext === 'pdf' && cl.page_start" class="page-badge mt-1" @click="openLibraryPage(librarySelected, cl.page_start)">P.{{ cl.page_start }}</button>
+                <p class="text-xs mt-1 whitespace-pre-wrap" style="color: var(--text-secondary);">{{ cl.content.slice(0, 360) }}</p>
+              </article>
+            </div>
+          </div>
+          <div class="glass-card p-4 space-y-3">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div class="text-sm font-semibold">询问标准 AI 助手</div>
+              <label class="text-xs inline-flex items-center gap-2">
+                <input type="checkbox" v-model="libraryAggregate" />
+                穿透模式 / 聚合卡片
+              </label>
+            </div>
+            <div v-if="libraryMissing.length" class="text-xs rounded-lg px-3 py-2" style="background: var(--diff-mod-bg); color: var(--diff-mod-text);">
+              ⚠️ 库内缺失以下引用标准，请核对原件或补传入库：{{ libraryMissing.join(', ') }}
+            </div>
+            <div v-if="libraryAggregate && libraryCard && libraryCard.requirement" class="grid grid-cols-1 md:grid-cols-3 gap-2 text-xs">
+              <article class="rounded-lg border p-2" style="border-color: var(--border-subtle);">
+                <div class="font-semibold">适用要求与判定</div>
+                <p class="mt-1 whitespace-pre-wrap">{{ libraryCard.requirement.text }}</p>
+                <button v-if="libraryCard.requirement.citation" class="page-badge mt-1" @click="onCitationToken(libraryCard.requirement)">{{ libraryCard.requirement.citation }}</button>
+              </article>
+              <article v-if="libraryCard.method" class="rounded-lg border p-2" style="border-color: var(--border-subtle);">
+                <div class="font-semibold">测试方法、载荷与循环次数</div>
+                <p class="mt-1 whitespace-pre-wrap">{{ libraryCard.method.text }}</p>
+                <button v-if="libraryCard.method.citation" class="page-badge mt-1" @click="onCitationToken(libraryCard.method)">{{ libraryCard.method.citation }}</button>
+              </article>
+              <article v-if="libraryCard.terms" class="rounded-lg border p-2" style="border-color: var(--border-subtle);">
+                <div class="font-semibold">关联术语与前置条件</div>
+                <p class="mt-1 whitespace-pre-wrap">{{ libraryCard.terms.text }}</p>
+                <button v-if="libraryCard.terms.citation" class="page-badge mt-1" @click="onCitationToken(libraryCard.terms)">{{ libraryCard.terms.citation }}</button>
+              </article>
+            </div>
+            <div class="max-h-56 overflow-auto space-y-2">
+              <div v-for="(turn, idx) in libraryChat" :key="idx" class="text-xs whitespace-pre-wrap" style="color: var(--text-primary);">
+                <strong>{{ turn.role === 'user' ? '我' : '助手' }}：</strong>
+                <span v-html="renderCitations(turn.content)" @click="onCitationClick"></span>
+              </div>
+            </div>
+            <div class="flex gap-2">
+              <textarea v-model="libraryQuestion" rows="2" class="field-input flex-1 h-auto" placeholder="例如：20957-1 的 5.7 对载荷有什么要求？"></textarea>
+              <button class="btn btn--primary" :disabled="libraryAsking" @click="askLibrary">{{ libraryAsking ? '检索中…' : '提问' }}</button>
+            </div>
+          </div>
+          <div class="glass-card p-4 space-y-3">
+            <div class="text-sm font-semibold">多标准横向对比</div>
+            <p class="text-xs" style="color: var(--text-muted);">勾选 2 到 4 份文档。未指定年份时，穿透只读取各标准的默认最新版。</p>
+            <textarea v-model="libraryCompareQuery" rows="2" class="field-input w-full h-auto" placeholder="例如：车架疲劳载荷和循环次数"></textarea>
+            <div class="flex flex-wrap gap-2">
+              <button class="btn btn--primary btn--sm" @click="runLibraryCompare">生成对比矩阵</button>
+              <button class="btn btn--secondary btn--sm" @click="copyMatrix">复制 Markdown</button>
+              <button class="btn btn--secondary btn--sm" @click="exportMatrix">导出 xlsx</button>
+            </div>
+            <div v-if="libraryMatrix && libraryMatrix.worst_case" class="text-xs">最严苛：{{ libraryMatrix.worst_case.reason }}</div>
+            <div v-if="libraryMatrix" class="overflow-auto">
+              <table class="w-full text-xs">
+                <thead>
+                  <tr>
+                    <th class="text-left p-1">维度</th>
+                    <th v-for="col in libraryMatrix.columns" :key="col.doc_id" class="text-left p-1">{{ col.standard_code }} {{ col.version_label }}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr v-for="row in libraryMatrix.rows" :key="row.dimension">
+                    <td class="p-1 align-top">{{ row.dimension }}</td>
+                    <td v-for="col in libraryMatrix.columns" :key="col.doc_id + row.dimension" class="p-1 align-top whitespace-pre-wrap">{{ row.cells[col.doc_id] }}</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+      </div>
+    </main>
+
     </div>
 
     <!-- ===================== API 设置弹窗 ===================== -->
@@ -2463,77 +2593,6 @@
         </div>
       </div>
     </div>
-
-    <main v-if="appMode === 'library' && viewMode !== 'welcome'" id="main-content" tabindex="-1" class="flex-1 px-6 py-6">
-      <div class="max-w-[1480px] mx-auto grid grid-cols-1 lg:grid-cols-[280px_1fr] gap-4">
-        <aside class="glass-card p-3 space-y-3">
-          <div class="flex items-center justify-between gap-2">
-            <strong class="text-sm">标准族</strong>
-            <button class="btn btn--secondary btn--sm" @click="libraryFileInput.click()">入库</button>
-            <input ref="libraryFileInput" type="file" class="hidden" multiple accept=".pdf,.docx,.xlsx,.xlsm" @change="uploadLibraryFiles" />
-          </div>
-          <div v-if="!libraryFamilies.length" class="text-xs" style="color: var(--text-muted);">还没有文档。把 PDF、Word 或 Excel 拖到右侧，或点入库。</div>
-          <div v-for="family in libraryFamilies" :key="family.name" class="space-y-1">
-            <button class="text-xs font-semibold" style="color: var(--text-secondary);" @click="family.open = !family.open">{{ family.name }}</button>
-            <div v-show="family.open" class="space-y-1 pl-2">
-              <button
-                v-for="doc in family.docs"
-                :key="doc.id"
-                class="w-full text-left rounded-lg px-2 py-1.5 border"
-                :style="librarySelected && librarySelected.id === doc.id ? 'border-color: var(--accent); background: var(--accent-soft);' : 'border-color: var(--border-subtle);'"
-                @click="selectLibraryDoc(doc)"
-              >
-                <div class="text-xs" style="color: var(--text-primary);">{{ doc.standard_code || doc.title }}</div>
-                <div class="text-[11px] flex flex-wrap gap-1 mt-1">
-                  <span class="mono">{{ doc.version_label || '未标版本' }}</span>
-                  <span v-if="doc.is_latest">⭐ 默认最新</span>
-                  <span v-if="doc.status === 'active'">🟢 现行</span>
-                  <span v-else-if="doc.status === 'obsolete'">🔴 作废</span>
-                  <span v-else>草案</span>
-                  <span class="mono">{{ doc.clause_count }} 条</span>
-                </div>
-              </button>
-            </div>
-          </div>
-        </aside>
-        <section class="space-y-4" @dragover.prevent @drop.prevent="onLibraryDrop">
-          <div class="glass-card p-4 space-y-3">
-            <div class="flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <div class="text-sm font-semibold">{{ librarySelected ? (librarySelected.standard_code || librarySelected.title) : '把标准或协议拖到这里' }}</div>
-                <div v-if="librarySelected" class="text-xs" style="color: var(--text-muted);">{{ librarySelected.source_filename }} · {{ librarySelected.clause_count }} 条</div>
-              </div>
-              <div v-if="librarySelected" class="flex flex-wrap gap-2">
-                <button class="btn btn--secondary btn--sm" @click="makeLibraryLatest(librarySelected)">设为默认最新版</button>
-                <button class="btn btn--secondary btn--sm" @click="cycleLibraryStatus(librarySelected)">改状态</button>
-                <button class="btn btn--secondary btn--sm" @click="openLibraryMeta(librarySelected)">编辑元数据</button>
-                <button class="btn btn--secondary btn--sm" @click="removeLibraryDoc(librarySelected)">删除</button>
-              </div>
-            </div>
-            <div v-if="libraryClauses.length" class="max-h-[320px] overflow-auto space-y-2">
-              <article v-for="cl in libraryClauses" :key="cl.id" class="rounded-lg border px-3 py-2" style="border-color: var(--border-subtle);">
-                <div class="text-xs font-medium">{{ cl.clause_no }} {{ cl.clause_title }}</div>
-                <button v-if="librarySelected && librarySelected.file_ext === 'pdf' && cl.page_start" class="page-badge mt-1" @click="openLibraryPage(librarySelected, cl.page_start)">P.{{ cl.page_start }}</button>
-                <p class="text-xs mt-1 whitespace-pre-wrap" style="color: var(--text-secondary);">{{ cl.content.slice(0, 360) }}</p>
-              </article>
-            </div>
-          </div>
-          <div class="glass-card p-4 space-y-3">
-            <div class="text-sm font-semibold">询问标准 AI 助手</div>
-            <div class="max-h-56 overflow-auto space-y-2">
-              <div v-for="(turn, idx) in libraryChat" :key="idx" class="text-xs whitespace-pre-wrap" style="color: var(--text-primary);">
-                <strong>{{ turn.role === 'user' ? '我' : '助手' }}：</strong>
-                <span v-html="renderCitations(turn.content)" @click="onCitationClick"></span>
-              </div>
-            </div>
-            <div class="flex gap-2">
-              <textarea v-model="libraryQuestion" rows="2" class="field-input flex-1 h-auto" placeholder="例如：20957-1 的 5.7 对载荷有什么要求？"></textarea>
-              <button class="btn btn--primary" :disabled="libraryAsking" @click="askLibrary">{{ libraryAsking ? '检索中…' : '提问' }}</button>
-            </div>
-          </div>
-        </section>
-      </div>
-    </main>
 
     <div v-if="librarySearchOpen" class="modal-backdrop" @click.self="librarySearchOpen = false">
       <div class="modal-panel p-4 space-y-3" style="max-width: 720px;" role="dialog" aria-modal="true" aria-label="标准库搜索">

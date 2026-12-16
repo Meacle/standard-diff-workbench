@@ -66,14 +66,55 @@ def fts_match_query(text: str) -> str:
     return " AND ".join(f'"{token}"' for token in tokens[:16])
 
 
+PART_RE = re.compile(r"(?i)\bpart\s+(\d{1,2})\b|第\s*(\d{1,2})\s*部分")
+SECTION_RE = re.compile(r"(?i)(?:§)\s*(\d+(?:\.\d+)+(?:\([a-z]\))?)")
+SEE_CLAUSE_RE = re.compile(r"(?i)\b(?:see|clause)\s+(\d+(?:\.\d+){1,4})\b")
+TRAILING_CLAUSE_RE = re.compile(r"(?i)^(?::\d{4})?\s*,?\s*(?:clause\s+)?(\d+(?:\.\d+){1,4})\b")
+
+
+def _remember(found: list[str], code: str, clause: str = "") -> None:
+    code = normalize_code(code)
+    if not code:
+        return
+    if code not in found:
+        found.append(code)
+    if clause:
+        token = f"{code}@{clause}"
+        if token not in found:
+            found.append(token)
+
+
 def extract_references(text: str, self_code: str = "") -> list[str]:
+    """Return cited standard codes. A '@clause' entry keeps the target clause for hop 2."""
+    raw = str(text or "")
     own = normalize_code(self_code)
+    family = family_of(own) if own else ""
     found: list[str] = []
-    for match in CODE_RE.finditer(str(text or "")):
-        code = code_from_match(match, str(text or ""))
-        if code and code != own and code not in found:
-            found.append(code)
+    for match in CODE_RE.finditer(raw):
+        code = code_from_match(match, raw)
+        if not code or code == own:
+            continue
+        tail = raw[match.end(): match.end() + 32]
+        clause_match = TRAILING_CLAUSE_RE.match(tail)
+        _remember(found, code, clause_match.group(1) if clause_match else "")
+    if family:
+        for match in PART_RE.finditer(raw):
+            part = match.group(1) or match.group(2)
+            _remember(found, f"{family}-{int(part)}")
+    for match in SECTION_RE.finditer(raw):
+        _remember(found, f"§ {match.group(1)}")
+    if own:
+        for match in SEE_CLAUSE_RE.finditer(raw):
+            _remember(found, f"{own}@{match.group(1)}")
     return found
+
+
+def split_reference(token: str) -> tuple[str, str]:
+    text = str(token or "")
+    if "@" not in text:
+        return text, ""
+    code, clause = text.split("@", 1)
+    return code, clause
 
 
 def infer_metadata(filename: str, sample_text: str = "") -> dict[str, Any]:
@@ -626,6 +667,285 @@ def _fill_shifted_clauses(hits, parsed, years, db_path) -> list[dict[str, Any]]:
         hits.append(hit)
         seen.add(hit["clause_id"])
     return hits
+
+
+def reextract_references(doc_id: str, db_path: Path | None = None) -> int:
+    """Recompute references_json from stored clause text after parser rules change."""
+    doc = get_document(doc_id, db_path=db_path)
+    updated = 0
+    with _connect(db_path) as conn:
+        rows = conn.execute(
+            "SELECT id, clause_title, content FROM library_clauses WHERE doc_id = ?",
+            (doc_id,),
+        ).fetchall()
+        for row in rows:
+            refs = extract_references(f"{row['clause_title']}\n{row['content']}", doc["standard_code"])
+            conn.execute(
+                "UPDATE library_clauses SET references_json = ? WHERE id = ?",
+                (json.dumps(refs, ensure_ascii=False), row["id"]),
+            )
+            updated += 1
+    return updated
+
+
+def _known_codes(conn) -> set[str]:
+    rows = conn.execute("SELECT DISTINCT standard_code FROM library_documents").fetchall()
+    return {normalize_code(row["standard_code"]) for row in rows if row["standard_code"]}
+
+
+def _latest_doc_id(conn, standard_code: str, years: list[int] | None = None) -> str:
+    code = normalize_code(standard_code)
+    if years:
+        row = conn.execute(
+            """
+            SELECT id FROM library_documents
+             WHERE standard_code = ? AND version_year IN ({})
+             ORDER BY is_latest DESC, version_year DESC
+             LIMIT 1
+            """.format(",".join("?" for _ in years)),
+            (code, *years),
+        ).fetchone()
+        return row["id"] if row else ""
+    row = conn.execute(
+        """
+        SELECT id FROM library_documents
+         WHERE standard_code = ? AND is_latest = 1
+         LIMIT 1
+        """,
+        (code,),
+    ).fetchone()
+    return row["id"] if row else ""
+
+
+def _hit_from_id(conn, clause_id: int) -> dict[str, Any] | None:
+    row = conn.execute(
+        """
+        SELECT c.*, d.standard_code, d.version_label, d.version_year, d.status,
+               d.is_latest, d.family_code, d.title AS doc_title, d.file_ext, d.doc_type
+          FROM library_clauses c
+          JOIN library_documents d ON d.id = c.doc_id
+         WHERE c.id = ?
+        """,
+        (clause_id,),
+    ).fetchone()
+    if row is None:
+        return None
+    return _hit(row, {"clauses": [], "codes": [], "keywords": ""})
+
+
+def penetrate_question(question: str, db_path: Path | None = None, char_budget: int = 10000) -> dict[str, Any]:
+    """Two-hop lookup. Hop 2 reads only is_latest targets unless the question names a year."""
+    bundle = retrieve_for_question(question, db_path=db_path)
+    parsed = bundle["intent"]
+    hops = list(bundle["hits"])
+    seen = {hit["clause_id"] for hit in hops}
+    missing: list[str] = []
+    used = sum(len(hit.get("content") or "") for hit in hops)
+    with _connect(db_path) as conn:
+        known = _known_codes(conn)
+        for hit in list(hops):
+            if used >= char_budget:
+                break
+            stored = hit.get("references") or []
+            live = extract_references(f"{hit.get('clause_title')}\n{hit.get('content')}", hit.get("standard_code") or "")
+            tokens = []
+            for item in list(stored) + live:
+                if isinstance(item, str):
+                    tokens.append(item)
+            for token in tokens:
+                code, clause = split_reference(token)
+                if not code or code == hit.get("standard_code"):
+                    if clause:
+                        code = hit.get("standard_code") or ""
+                    else:
+                        continue
+                if code not in known:
+                    if code not in missing and not code.startswith(hit.get("standard_code") or "___"):
+                        missing.append(code)
+                    continue
+                doc_id = _latest_doc_id(conn, code, parsed["years"] or None)
+                if not doc_id:
+                    if code not in missing:
+                        missing.append(code)
+                    continue
+                rows = conn.execute(
+                    """
+                    SELECT id, clause_no, clause_title, content
+                      FROM library_clauses
+                     WHERE doc_id = ?
+                    """,
+                    (doc_id,),
+                ).fetchall()
+                chosen = []
+                if clause:
+                    chosen = [row for row in rows if _clause_prefix_ok(row["clause_no"], clause)]
+                if not chosen and parsed["keywords"]:
+                    words = [w.lower() for w in parsed["keywords"].split() if len(w) > 1]
+                    chosen = [
+                        row for row in rows
+                        if any(word in f"{row['clause_title']} {row['content']}".lower() for word in words)
+                    ][:2]
+                for row in chosen[:3]:
+                    if row["id"] in seen or used >= char_budget:
+                        continue
+                    extra = _hit_from_id(conn, row["id"])
+                    if extra is None:
+                        continue
+                    extra["hop"] = 2
+                    hops.append(extra)
+                    seen.add(row["id"])
+                    used += len(extra.get("content") or "")
+        family_codes = {family_of(hit.get("standard_code") or "") for hit in hops if hit.get("standard_code")}
+        for family in family_codes:
+            term_code = f"{family}-1" if family and not family.endswith("-1") else ""
+            if not term_code or term_code not in known:
+                continue
+            doc_id = _latest_doc_id(conn, term_code, None)
+            if not doc_id:
+                continue
+            row = conn.execute(
+                """
+                SELECT id, content FROM library_clauses
+                 WHERE doc_id = ? AND (clause_no = '3' OR clause_no LIKE '3.%')
+                 ORDER BY id LIMIT 1
+                """,
+                (doc_id,),
+            ).fetchone()
+            if row and row["id"] not in seen and used < char_budget:
+                extra = _hit_from_id(conn, row["id"])
+                if extra:
+                    extra["hop"] = 2
+                    extra["role"] = "terms"
+                    hops.append(extra)
+                    seen.add(row["id"])
+                    used += len(row["content"] or "")
+    for hit in hops:
+        hit.setdefault("hop", 1)
+        hit.setdefault("role", "requirement" if hit["hop"] == 1 else "method")
+    return {
+        "intent": parsed,
+        "latest_only": bundle["latest_only"],
+        "hits": hops,
+        "missing_standards": missing,
+        "used_obsolete": any(hit.get("status") == "obsolete" for hit in hops),
+    }
+
+
+def build_aggregate_card(penetration: dict[str, Any]) -> dict[str, Any]:
+    hits = penetration.get("hits") or []
+    requirement = next((hit for hit in hits if hit.get("hop", 1) == 1), None)
+    method = next((hit for hit in hits if hit.get("role") == "method" and hit is not requirement), None)
+    terms = next((hit for hit in hits if hit.get("role") == "terms"), None)
+
+    def block(hit):
+        if not hit:
+            return None
+        return {
+            "text": (hit.get("content") or "")[:1200],
+            "title": hit.get("clause_title") or "",
+            "citation": hit.get("citation") or "",
+            "doc_id": hit.get("doc_id") or "",
+            "page": hit.get("page_start"),
+            "file_ext": hit.get("file_ext") or "",
+            "standard_code": hit.get("standard_code") or "",
+            "version_label": hit.get("version_label") or "",
+        }
+
+    return {
+        "requirement": block(requirement),
+        "method": block(method),
+        "terms": block(terms),
+    }
+
+
+def parse_aggregate_card(text: str) -> dict[str, Any]:
+    """Accept a model JSON card. Missing or broken JSON becomes empty blocks, not an exception."""
+    from app.llm import parse_json_object
+
+    empty = {"text": "", "citation": ""}
+    try:
+        data = parse_json_object(text)
+    except Exception:
+        return {"ok": False, "requirement": dict(empty), "method": dict(empty), "terms": dict(empty)}
+
+    def block(key: str) -> dict[str, str]:
+        raw = data.get(key) or {}
+        if isinstance(raw, str):
+            raw = {"text": raw, "citation": ""}
+        if not isinstance(raw, dict):
+            raw = {}
+        return {"text": str(raw.get("text") or ""), "citation": str(raw.get("citation") or "")}
+
+    return {
+        "ok": True,
+        "requirement": block("requirement"),
+        "method": block("method"),
+        "terms": block("terms"),
+    }
+
+
+def _numbers(text: str) -> list[float]:
+    cleaned = CODE_RE.sub(" ", text or "")
+    forces = re.findall(r"\b(\d+(?:\.\d+)?)\s*N\b", cleaned, flags=re.IGNORECASE)
+    if forces:
+        return [float(item) for item in forces]
+    return [float(item) for item in re.findall(r"\b(\d+(?:\.\d+)?)\b", cleaned)]
+
+
+def compare_documents(doc_ids: list[str], query: str, db_path: Path | None = None) -> dict[str, Any]:
+    if not 2 <= len(doc_ids) <= 4:
+        raise ValueError("请选择 2 到 4 份标准或协议")
+    columns = []
+    missing_by_doc: dict[str, list[str]] = {}
+    cells_clause = {}
+    cells_text = {}
+    forces: dict[str, float] = {}
+    for doc_id in doc_ids:
+        doc = get_document(doc_id, db_path=db_path)
+        columns.append(
+            {
+                "doc_id": doc_id,
+                "standard_code": doc["standard_code"],
+                "version_label": doc["version_label"],
+                "is_latest": doc["is_latest"],
+                "title": doc["title"],
+            }
+        )
+        scoped = [
+            hit for hit in search_library(query, latest_only=False, db_path=db_path, limit=20)
+            if hit["doc_id"] == doc_id
+        ]
+        penetration = penetrate_question(f"{doc['standard_code']} {query}", db_path=db_path)
+        own_hits = [hit for hit in penetration["hits"] if hit["doc_id"] == doc_id] or scoped
+        missing_by_doc[doc_id] = [
+            code for code in penetration["missing_standards"] if code != doc["standard_code"]
+        ]
+        top = own_hits[0] if own_hits else None
+        cells_clause[doc_id] = top["citation"] if top else "未检索到"
+        cells_text[doc_id] = (top["content"] if top else "")[:400]
+        nums = _numbers(top["content"] if top else "")
+        if nums:
+            forces[doc_id] = max(nums)
+    worst_id = max(forces, key=forces.get) if forces else ""
+    worst = None
+    if worst_id:
+        label = next(col["standard_code"] for col in columns if col["doc_id"] == worst_id)
+        worst = {
+            "doc_id": worst_id,
+            "standard_code": label,
+            "value": forces[worst_id],
+            "reason": f"{label} 的数值 {forces[worst_id]:g} 在本次命中条款中最高，先按更严的一侧安排测试。",
+        }
+    return {
+        "query": query,
+        "columns": columns,
+        "rows": [
+            {"dimension": "命中条款", "cells": cells_clause},
+            {"dimension": "要求摘录", "cells": cells_text},
+        ],
+        "missing_by_doc": missing_by_doc,
+        "worst_case": worst,
+    }
 
 
 def list_clauses(doc_id: str, db_path: Path | None = None) -> list[dict[str, Any]]:

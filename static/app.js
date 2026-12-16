@@ -2214,6 +2214,75 @@
       const libraryFileInput = ref(null);
       const librarySearchInput = ref(null);
       const libraryCitations = ref([]);
+      const libraryAggregate = ref(true);
+      const libraryMissing = ref([]);
+      const libraryCard = ref(null);
+      const libraryCompareIds = ref([]);
+      const libraryCompareQuery = ref("");
+      const libraryMatrix = ref(null);
+
+      function toggleCompareDoc(id) {
+        const index = libraryCompareIds.value.indexOf(id);
+        if (index >= 0) libraryCompareIds.value.splice(index, 1);
+        else if (libraryCompareIds.value.length < 4) libraryCompareIds.value.push(id);
+        else showToast("最多对比 4 份文档", "error");
+      }
+
+      function onCitationToken(block) {
+        if (!block) return;
+        const doc = libraryDocs.value.find((item) => item.id === block.doc_id) || { id: block.doc_id, file_ext: block.file_ext };
+        const side = pdfDrawer.open && pdfDrawer.oldUrl ? "new" : "old";
+        openLibraryPage(doc, block.page, side);
+      }
+
+      async function runLibraryCompare() {
+        if (libraryCompareIds.value.length < 2) {
+          showToast("请至少勾选 2 份文档", "error");
+          return;
+        }
+        const resp = await fetch("/api/library/compare", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ doc_ids: libraryCompareIds.value, query: libraryCompareQuery.value || "要求" }),
+        });
+        const data = await resp.json();
+        if (!resp.ok) {
+          showToast(formatApiError(data, "对比失败"), "error");
+          return;
+        }
+        libraryMatrix.value = data;
+      }
+
+      async function copyMatrix() {
+        if (!libraryMatrix.value) return;
+        const header = ["维度", ...libraryMatrix.value.columns.map((col) => `${col.standard_code} ${col.version_label}`)];
+        const lines = [header.join(" | "), header.map(() => "---").join(" | ")];
+        libraryMatrix.value.rows.forEach((row) => {
+          lines.push([row.dimension, ...libraryMatrix.value.columns.map((col) => (row.cells[col.doc_id] || "").replace(/\n/g, " "))].join(" | "));
+        });
+        await navigator.clipboard.writeText(lines.join("\n"));
+        showToast("已复制 Markdown 表格");
+      }
+
+      async function exportMatrix() {
+        if (libraryCompareIds.value.length < 2) return;
+        const resp = await fetch("/api/library/compare/export", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ doc_ids: libraryCompareIds.value, query: libraryCompareQuery.value || "要求" }),
+        });
+        if (!resp.ok) {
+          showToast("导出失败", "error");
+          return;
+        }
+        const blob = await resp.blob();
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = "library_compare.xlsx";
+        link.click();
+        URL.revokeObjectURL(url);
+      }
 
       const libraryFamilies = computed(() => {
         const groups = new Map();
@@ -2412,8 +2481,9 @@
           const resp = await fetch("/api/library/ask", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
+              body: JSON.stringify({
               question,
+              aggregate: libraryAggregate.value,
               history: libraryChat.value.slice(0, -1).map((turn) => ({ role: turn.role, content: turn.content })),
             }),
           });
@@ -2434,6 +2504,10 @@
               const line = frame.trim();
               if (!line.startsWith("data:")) return;
               const evt = JSON.parse(line.slice(5).trim());
+              if (evt.type === "meta") {
+                libraryMissing.value = evt.missing_standards || [];
+                libraryCard.value = evt.aggregate || null;
+              }
               if (evt.type === "citations") libraryCitations.value = evt.items || [];
               if (evt.type === "chunk") answer.content += evt.text || "";
               if (evt.type === "error") showToast(evt.message || "AI 问答失败", "error");
@@ -2871,6 +2945,17 @@
         onCitationClick,
         askLibrary,
         archiveActiveComparison,
+        libraryAggregate,
+        libraryMissing,
+        libraryCard,
+        libraryCompareIds,
+        libraryCompareQuery,
+        libraryMatrix,
+        toggleCompareDoc,
+        onCitationToken,
+        runLibraryCompare,
+        copyMatrix,
+        exportMatrix,
       };
     },
   }).mount("#app");
